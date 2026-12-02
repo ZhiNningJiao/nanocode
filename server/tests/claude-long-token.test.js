@@ -45,6 +45,7 @@ let TMP
 let TOKEN_DIR
 let POOL5 // has T5.token
 let POOL6 // no token file
+let POOL5_BARE // bare (no-dot) `claude-team5` dir, has T5.token
 
 // Stand-in for claude: reports what it received. Never prints the token —
 // only the sha of fd 3 — so a leak is detected by searching argv/env for it.
@@ -85,6 +86,10 @@ before(() => {
   POOL6 = join(TMP, '.claude-team6')
   mkdirSync(POOL5)
   mkdirSync(POOL6)
+  // Some hosts mirror pool dirs onto local disk using a bare `claude-teamN`
+  // name (no leading dot) instead of the usual dotfile convention.
+  POOL5_BARE = join(TMP, 'claude-pools', 'claude-team5')
+  mkdirSync(POOL5_BARE, { recursive: true })
 })
 
 after(() => { rmSync(TMP, { recursive: true, force: true }) })
@@ -100,6 +105,14 @@ describe('claude-env: which pools use the long-lived token', () => {
     assert.equal(claudeOAuthTokenPath('/h/.claude-teamX', { env: envFor() }), null)
   })
 
+  it('also maps bare claude-teamN (no leading dot, local-disk mirror pool dir name)', () => {
+    assert.equal(claudeOAuthTokenPath('/h/claude-pools/claude-team4', { env: envFor() }),
+      join(TOKEN_DIR, 'T4.token'))
+    assert.equal(claudeOAuthTokenPath('/h/claude-pools/claude-team12/', { env: envFor() }),
+      join(TOKEN_DIR, 'T12.token'))
+    assert.equal(claudeOAuthTokenPath('claude-teamX', { env: envFor() }), null)
+  })
+
   it('long_token only when the pool has a non-empty token file', async () => {
     assert.deepEqual(await resolveClaudeAuth(POOL5, { env: envFor() }),
       { configDir: POOL5, authMode: 'long_token', tokenFile: join(TOKEN_DIR, 'T5.token') })
@@ -108,6 +121,10 @@ describe('claude-env: which pools use the long-lived token', () => {
     assert.match(noFile.reason, /T6\.token/)
     assert.equal((await resolveClaudeAuth(join(TMP, '.claude-team7'), { env: envFor() })).authMode, 'interactive')
     assert.equal((await resolveClaudeAuth(join(TMP, '.claude'), { env: envFor() })).authMode, 'interactive')
+    // bare `claude-team5` (local-disk mirror pool dir name) must resolve
+    // long_token too, not fall back to interactive.
+    assert.deepEqual(await resolveClaudeAuth(POOL5_BARE, { env: envFor() }),
+      { configDir: POOL5_BARE, authMode: 'long_token', tokenFile: join(TOKEN_DIR, 'T5.token') })
   })
 
   it('a spawn without a credential resolved for its dir throws instead of guessing', async () => {

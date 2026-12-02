@@ -92,7 +92,10 @@ export function buildClaudeSpawnEnv(baseEnv, { configDir, auth } = {}) {
 // (~/.claude), keep the interactive login. `claude auth login` (pool-login.js)
 // never goes through here and always stays interactive.
 export const LONG_TOKEN_FD = 3
-const POOL_DIR_RE = /^\.claude-team(\d+)$/
+// Also match bare `claude-teamN` (no leading dot) — some hosts keep pool
+// config dirs under a local-disk mirror directory using that bare name
+// instead of the usual dotfile convention.
+const POOL_DIR_RE = /^\.?claude-team(\d+)$/
 
 /** Directory holding T<N>.token files (same default as the worker cars). */
 export function claudeOAuthTokenDir({ env = process.env, home } = {}) {
