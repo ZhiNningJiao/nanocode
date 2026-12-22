@@ -1998,7 +1998,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
   // Which CODEX_HOME a codex tab runs under (for finding its rollout file).
   function codexHomeFor(cs) {
     if (cs.codexProfile) {
-      try { return resolveCodexProfile(store, cs.codexProfile).codexHome } catch { return null }
+      try { return resolveCodexProfile(store, cs.codexProfile).codexHome || null } catch { return null }
     }
     return process.env.CODEX_HOME || join(home || homedir(), '.codex')
   }
@@ -2052,7 +2052,8 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       // a persisted codexThreadId, and only if nothing is in memory yet.
       if (!cs.scrollback && cs.codexThreadId) {
         try {
-          const hydrated = loadCodexScrollback(home, cs.codexThreadId, cs.codexProfile ? { codexHome: codexHomeFor(cs) } : undefined)
+          const codexHome = cs.codexProfile ? codexHomeFor(cs) : null
+          const hydrated = cs.codexProfile && !codexHome ? '' : loadCodexScrollback(home, cs.codexThreadId, cs.codexProfile ? { codexHome } : undefined)
           if (hydrated) {
             cs.scrollback = hydrated
             cs._hydratedFromRollout = true

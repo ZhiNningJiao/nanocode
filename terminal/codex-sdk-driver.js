@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { resolveCodexProfile, codexProfileEnv } from './codex-profile.js'
 import { readCodexRateLimits, isCodexLimitMessage } from './codex-rate-limits.js'
 import { appendReply } from './codex-reply-log.js'
+import { AgyClient } from './agy-client.js'
+import { isAgyLimitMessage, readAgyQuota } from './agy-quota.js'
 
 const TURN_SEPARATOR = '────────────\n'
 
@@ -102,13 +104,16 @@ export function createCodexSdkDriver({
   // reply down when the profile asks for it. Neither may break the tab, so both
   // report their failure in it instead of throwing.
   async function finishProfiledTurn(cs, profile, { prompt, reply, error }) {
+    const agy = profile.engine === 'agy'
     let limits = null
     try {
-      limits = await readCodexRateLimits({ codexHome: profile.codexHome, threadId: cs.codexThreadId })
+      limits = agy
+        ? await readAgyQuota({ agyPath: profile.agyPath, env: codexProfileEnv(profile) })
+        : await readCodexRateLimits({ codexHome: profile.codexHome, threadId: cs.codexThreadId })
     } catch (err) {
-      codexBroadcast(cs, `[Error: reading the codex balance failed: ${err.message}]\n`)
+      codexBroadcast(cs, `[Error: reading the ${profile.engine} balance failed: ${err.message}]\n`)
     }
-    if (isCodexLimitMessage(error)) {
+    if (agy ? isAgyLimitMessage(error) : isCodexLimitMessage(error)) {
       limits = { type: 'nanocode:rate-limits', at: null, balance: null, ...limits, limitReached: true, reason: error }
     }
     if (limits) {
@@ -118,7 +123,7 @@ export function createCodexSdkDriver({
     if (profile.replyDir) {
       // Not awaited: the directory may sit on a network disk, and a stalled disk
       // must not hold the tab busy. Chained, so at most one write is in flight.
-      const entry = { prompt, reply, error, balance: limits?.balance ?? null, at: new Date() }
+      const entry = { prompt, reply, error, balance: limits?.balance ?? null, unit: limits?.unit, at: new Date() }
       cs.replyWrite = (cs.replyWrite || Promise.resolve())
         .then(() => appendReply(profile.replyDir, entry))
         .catch((err) => codexBroadcast(cs, `[Error: writing the reply to ${profile.replyDir} failed: ${err.message}]\n`))
@@ -148,6 +153,10 @@ export function createCodexSdkDriver({
       }
     }
 
+    const agy = profile?.engine === 'agy'
+    // The global codex_* settings name codex models and efforts; they mean nothing to agy.
+    const globalSetting = (key) => (agy ? '' : store.getSetting(key) || '')
+
     cs.busy = true
     cs.currentProc = null
     cs.turnCount = (cs.turnCount || 0) + 1
@@ -156,12 +165,12 @@ export function createCodexSdkDriver({
     // never reaching the SDK): cs.codexModelOverride is populated from the tab's
     // modelOverride at attach; the frontend /model picker writes the tab (not the
     // global codex_model setting) so sibling codex tabs keep their own model.
-    const codexModel = cs.codexModelOverride || profile?.model || store.getSetting('codex_model') || ''
+    const codexModel = cs.codexModelOverride || profile?.model || globalSetting('codex_model')
     // Per-tab reasoning-effort override (codex model picker step 2): same
     // root-fix pattern as codexModelOverride — the tab's effortOverride wins
     // over the global codex_effort setting so sibling codex tabs keep their own
     // effort. The SDK accepts minimal/low/medium/high/xhigh (ModelReasoningEffort).
-    const codexEffort = cs.codexEffortOverride || profile?.effort || store.getSetting('codex_effort') || ''
+    const codexEffort = cs.codexEffortOverride || profile?.effort || globalSetting('codex_effort')
     const sandboxMode = profile?.sandbox || store.getSetting('codex_sandbox_mode') || 'danger-full-access'
     const pathOverride = profile?.codexPath || store.getSetting('codex_path_override') || ''
 
@@ -174,7 +183,7 @@ export function createCodexSdkDriver({
     //      UI can surface "version too old".
     const userCodexPath = userInstalledCodexPath(home)
     const effectiveOverride = pathOverride || (existsSync(userCodexPath) ? userCodexPath : '')
-    if (!pathOverride && !effectiveOverride && !cs._codexBundledFallbackWarned) {
+    if (!agy && !pathOverride && !effectiveOverride && !cs._codexBundledFallbackWarned) {
       cs._codexBundledFallbackWarned = true
       onBundledCodexFallback(cs)
     }
@@ -206,7 +215,9 @@ export function createCodexSdkDriver({
       effort: codexEffort || null,
     })
 
-    const client = new CodexImpl(codexOptions)
+    const client = agy
+      ? new AgyClient({ agyPath: profile.agyPath, readPaths: profile.readPaths, env: codexOptions.env })
+      : new CodexImpl(codexOptions)
     const thread = cs.codexThreadId
       ? client.resumeThread(cs.codexThreadId, threadOptions)
       : client.startThread(threadOptions)

@@ -2221,7 +2221,7 @@ export class CodexBlockRenderer {
     }
     const limits = this._sessionInfoData.limits
     if (limits && (limits.balance != null || limits.limitReached)) {
-      const left = limits.balance != null ? `balance: ${limits.balance.toFixed(1)}` : 'limit reached'
+      const left = limits.balance != null ? `balance: ${limits.balance.toFixed(1)}${limits.unit || ''}` : 'limit reached'
       parts.push(`<span class="cbx-si-balance">${escHtml(left)}</span>`)
     }
     this._sessionInfoEl.innerHTML = parts.join('<span class="cbx-si-sep"> · </span>')
@@ -2348,7 +2348,7 @@ export class CodexBlockRenderer {
       case 'nanocode:rate-limits':
         // Account balance after the turn (profiled tabs only).
         this._accumulateSessionInfo('limits', event)
-        if (event.limitReached) this._addSystemBlock(`[Error: codex limit reached \u2014 ${event.reason || 'unknown'}]`)
+        if (event.limitReached) this._addSystemBlock(`[Error: ${event.source || 'codex'} limit reached \u2014 ${event.reason || 'unknown'}]`)
         break
     }
   }
