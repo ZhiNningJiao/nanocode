@@ -234,6 +234,10 @@ export function createStore(filePath = ':memory:') {
         }
       } else if (type === 'codex') {
         tab.codexThreadId = opts.codexThreadId || null
+        // Named run profile (terminal/codex-profile.js): program, CODEX_HOME,
+        // environment and sandbox for this tab. Fixed at creation — a tab made
+        // read-only cannot be switched to another profile later.
+        if (opts.codexProfile) tab.codexProfile = opts.codexProfile
       } else if (type === 'tmux') {
         tab.tmuxTarget = opts.tmuxTarget || null
       } else if (type === 'fable5' || type === 'opencode') {

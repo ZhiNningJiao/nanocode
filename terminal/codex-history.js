@@ -31,11 +31,12 @@ function isDir(p) {
 /**
  * Find the newest rollout jsonl whose filename contains threadId. Searches
  * ~/.codex/sessions/YYYY/MM/DD newest-first and early-returns on the first
- * match (a thread lives in exactly one rollout file).
+ * match (a thread lives in exactly one rollout file). `codexHome` is the
+ * CODEX_HOME the thread ran under, when it is not ~/.codex.
  */
-export function resolveCodexRolloutPath(home, threadId) {
-  if (!home || !threadId) return null
-  const base = join(home, '.codex', 'sessions')
+export function resolveCodexRolloutPath(home, threadId, codexHome = null) {
+  if ((!home && !codexHome) || !threadId) return null
+  const base = join(codexHome || join(home, '.codex'), 'sessions')
   if (!existsSync(base)) return null
   const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0) // reverse-lexicographic = newest date first
   const years = safeList(base).filter((y) => isDir(join(base, y))).sort(desc)
@@ -148,7 +149,7 @@ export function reconstructCodexScrollback(jsonlPath, { maxBytes = DEFAULT_MAX_B
  * Convenience: resolve + reconstruct in one call. Returns '' if no rollout.
  */
 export function loadCodexScrollback(home, threadId, opts) {
-  const path = resolveCodexRolloutPath(home, threadId)
+  const path = resolveCodexRolloutPath(home, threadId, opts?.codexHome)
   if (!path) return ''
   return reconstructCodexScrollback(path, opts)
 }

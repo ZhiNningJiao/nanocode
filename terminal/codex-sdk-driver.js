@@ -2,6 +2,9 @@ import { Codex as DefaultCodex } from '@openai/codex-sdk'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { resolveCodexProfile, codexProfileEnv } from './codex-profile.js'
+import { readCodexRateLimits, isCodexLimitMessage } from './codex-rate-limits.js'
+import { appendReply } from './codex-reply-log.js'
 
 const TURN_SEPARATOR = '────────────\n'
 
@@ -95,6 +98,33 @@ export function createCodexSdkDriver({
   home,
   onBundledCodexFallback = () => {},
 }) {
+  // End of a profiled turn: push the account balance to the tab, and write the
+  // reply down when the profile asks for it. Neither may break the tab, so both
+  // report their failure in it instead of throwing.
+  async function finishProfiledTurn(cs, profile, { prompt, reply, error }) {
+    let limits = null
+    try {
+      limits = await readCodexRateLimits({ codexHome: profile.codexHome, threadId: cs.codexThreadId })
+    } catch (err) {
+      codexBroadcast(cs, `[Error: reading the codex balance failed: ${err.message}]\n`)
+    }
+    if (isCodexLimitMessage(error)) {
+      limits = { type: 'nanocode:rate-limits', at: null, balance: null, ...limits, limitReached: true, reason: error }
+    }
+    if (limits) {
+      cs.codexRateLimits = limits
+      codexBroadcastEvent(cs, limits)
+    }
+    if (profile.replyDir) {
+      // Not awaited: the directory may sit on a network disk, and a stalled disk
+      // must not hold the tab busy. Chained, so at most one write is in flight.
+      const entry = { prompt, reply, error, balance: limits?.balance ?? null, at: new Date() }
+      cs.replyWrite = (cs.replyWrite || Promise.resolve())
+        .then(() => appendReply(profile.replyDir, entry))
+        .catch((err) => codexBroadcast(cs, `[Error: writing the reply to ${profile.replyDir} failed: ${err.message}]\n`))
+    }
+  }
+
   async function runCodexTurn(cs, prompt, sessionKey, cwd) {
     const trimmedPrompt = typeof prompt === 'string' ? prompt.trim() : ''
     if (!trimmedPrompt) return
@@ -106,6 +136,18 @@ export function createCodexSdkDriver({
       return
     }
 
+    let profile = null
+    if (cs.codexProfile) {
+      try {
+        profile = resolveCodexProfile(store, cs.codexProfile)
+      } catch (err) {
+        // Refuse the turn: running it on the global defaults would drop the sandbox.
+        const dropped = Array.isArray(cs.queue) ? cs.queue.splice(0).length : 0
+        codexBroadcast(cs, `[Error: ${err.message}; turn not run${dropped ? `, ${dropped} queued dropped` : ''}]\n${TURN_SEPARATOR}`)
+        return
+      }
+    }
+
     cs.busy = true
     cs.currentProc = null
     cs.turnCount = (cs.turnCount || 0) + 1
@@ -114,14 +156,14 @@ export function createCodexSdkDriver({
     // never reaching the SDK): cs.codexModelOverride is populated from the tab's
     // modelOverride at attach; the frontend /model picker writes the tab (not the
     // global codex_model setting) so sibling codex tabs keep their own model.
-    const codexModel = cs.codexModelOverride || store.getSetting('codex_model') || ''
+    const codexModel = cs.codexModelOverride || profile?.model || store.getSetting('codex_model') || ''
     // Per-tab reasoning-effort override (codex model picker step 2): same
     // root-fix pattern as codexModelOverride — the tab's effortOverride wins
     // over the global codex_effort setting so sibling codex tabs keep their own
     // effort. The SDK accepts minimal/low/medium/high/xhigh (ModelReasoningEffort).
-    const codexEffort = cs.codexEffortOverride || store.getSetting('codex_effort') || ''
-    const sandboxMode = store.getSetting('codex_sandbox_mode') || 'danger-full-access'
-    const pathOverride = store.getSetting('codex_path_override') || ''
+    const codexEffort = cs.codexEffortOverride || profile?.effort || store.getSetting('codex_effort') || ''
+    const sandboxMode = profile?.sandbox || store.getSetting('codex_sandbox_mode') || 'danger-full-access'
+    const pathOverride = profile?.codexPath || store.getSetting('codex_path_override') || ''
 
     // Resolve the codex binary the SDK will actually spawn:
     //   1. explicit codex_path_override (user-chosen) — always wins
@@ -139,6 +181,7 @@ export function createCodexSdkDriver({
 
     const codexOptions = {}
     if (effectiveOverride) codexOptions.codexPathOverride = effectiveOverride
+    if (profile) codexOptions.env = codexProfileEnv(profile)
 
     const threadOptions = {
       workingDirectory: cwd,
@@ -180,6 +223,8 @@ export function createCodexSdkDriver({
 
     let sawTerminalEvent = false
     let lastThreadId = cs.codexThreadId || null
+    let lastReply = ''
+    let turnError = null
 
     function broadcastAgentMessageDelta(itemId, newText) {
       const prev = cs.agentMessageTextById.get(itemId) || ''
@@ -231,6 +276,7 @@ export function createCodexSdkDriver({
         if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item?.id) {
           const itemId = event.item.id
           const finalText = event.item.text || ''
+          if (finalText) lastReply = finalText
           // Ensure any trailing text not yet streamed is flushed to the frontend.
           const prev = cs.agentMessageTextById.get(itemId) || ''
           if (finalText.length > prev.length) {
@@ -247,9 +293,13 @@ export function createCodexSdkDriver({
         if (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error') {
           sawTerminalEvent = true
         }
+        if (event.type === 'turn.failed') turnError = event.error?.message || 'Codex turn failed'
+        else if (event.type === 'error') turnError = event.message || 'Codex stream error'
+        else if (event.type === 'turn.completed') turnError = null // an 'error' before it was retried
       }
     } catch (err) {
       const wasInterrupted = cs.currentProc?._nanocodeInterrupted === true || err?.name === 'AbortError'
+      turnError = wasInterrupted ? 'interrupted' : (turnError || err?.message || String(err))
       if (wasInterrupted) {
         codexBroadcast(cs, '[Request interrupted by user]\n')
         codexBroadcast(cs, TURN_SEPARATOR)
@@ -259,6 +309,7 @@ export function createCodexSdkDriver({
       }
       sawTerminalEvent = true
     } finally {
+      if (profile) await finishProfiledTurn(cs, profile, { prompt: trimmedPrompt, reply: lastReply, error: turnError })
       cs.busy = false
       cs.currentProc = null
 

@@ -26,6 +26,7 @@ import { listOpencodeSessions, opencodeCliEnv } from './opencode-sessions.js'
 import { createReposRoutes } from './repos-routes.js'
 import { createClaudeModelProbe, claudeSdkVersion } from './claude-models-probe.js'
 import { spawnInDir } from './spawn-in-dir.js'
+import { resolveCodexProfile } from './codex-profile.js'
 import { isLocalOrigin } from '../server/token-auth.js'
 
 /**
@@ -264,6 +265,10 @@ export function createTerminalRoutes(store, opts = {}) {
         type: 'codex',
         projectId: parts[0] || null,
         tabId: parts[2] || null,
+        codexThreadId: cs.codexThreadId || null,
+        codexHome: sessionController.codexHomeFor(cs),
+        codexProfile: cs.codexProfile || null,
+        queued: cs.queue?.length || 0,
         busy: !!cs.busy,
         cwd: cs.cwd || null,
         tabLabel: cs.tabLabel || '',
@@ -515,7 +520,16 @@ export function createTerminalRoutes(store, opts = {}) {
       ? req.body.modelOverride.trim() : undefined
     const effortOverride = typeof req.body?.effortOverride === 'string' && req.body.effortOverride.trim()
       ? req.body.effortOverride.trim() : undefined
-    const tab = store.createTab(req.params.id, { label, type, claudeSessionId, claudeConfigDir, claudeSessionCwd, tmuxTarget, skipAutoResume, persona, opencodeSessionId, favorite, favoriteOrder, renderMode, modelOverride, effortOverride })
+    // Run profile of a codex tab. Checked here so a typo is refused instead of
+    // leaving a tab whose every turn fails. Such a tab always runs on the SDK
+    // driver, so it is a block-mode tab.
+    const codexProfile = req.body?.codexProfile
+    if (codexProfile !== undefined) {
+      if (type !== 'codex') return res.status(400).json({ error: 'codexProfile is only for codex tabs' })
+      if (project.ssh_host) return res.status(400).json({ error: 'codexProfile tabs run on this server: the project must be local' })
+      try { resolveCodexProfile(store, codexProfile) } catch (err) { return res.status(400).json({ error: err.message }) }
+    }
+    const tab = store.createTab(req.params.id, { codexProfile, label, type, claudeSessionId, claudeConfigDir, claudeSessionCwd, tmuxTarget, skipAutoResume, persona, opencodeSessionId, favorite, favoriteOrder, renderMode: codexProfile ? 'block' : renderMode, modelOverride, effortOverride })
     broadcastTabs(req.params.id)
     res.status(201).json(tab)
   })
