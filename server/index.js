@@ -996,7 +996,8 @@ app.put('/api/services-config', (req, res) => {
   for (const name of Object.keys(serviceStatus)) {
     if (!services.find(s => s.name === name)) delete serviceStatus[name]
   }
-  try { writeFileSync(SERVICES_CONFIG_PATH, JSON.stringify(services, null, 2)) } catch (e) {
+  // To the file that wins when read, so an edit is still there after a restart.
+  try { writeFileSync(SERVICES_CONFIG_LOCAL_PATH, JSON.stringify(services, null, 2)) } catch (e) {
     console.error('[services-config] write failed:', e)
   }
   res.json({ ok: true })
