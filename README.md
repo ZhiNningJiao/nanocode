@@ -99,6 +99,30 @@ sudo systemctl daemon-reload
 
 User data at `~/.nanocode/` (data.json, scrollback, runtime env) is preserved unless you explicitly remove it.
 
+## Failover and recovery (容灾)
+
+These features help a long-running assistant recover from interruptions.
+
+- **Queue messages on disk.** A message to a Claude tab is on disk before anything else happens to it, and leaves only once a turn has really started on it, or when you press Stop before it has. A failed start, a dead process or a server restart sends it again.
+- **Recover stuck tabs.** A turn without a live process is noticed and freed. By hand: Stop ends the turn, and `POST /api/projects/<id>/tabs/<tab>/interrupt?force=1` frees the tab whatever state it is in. What was waiting goes out next.
+- **Another account takes over.** Claude tabs can move to another login and keep their conversation, model and effort: by hand, or by themselves when a quota runs out if the tab allows it (off by default). Codex tabs can be moved between ChatGPT teams the same way.
+- **Sign in from the page.** *Accounts* adds or repairs a login, shows what each one has left, and says in words what went wrong.
+- **Log file of its own.** `data/logs/nanocode-<port>.log`, kept by age.
+
+The first two and the log are always on. The rest is switched on per host, in files git ignores:
+
+| What | Copy | To |
+| --- | --- | --- |
+| ChatGPT teams for Codex | `config/codex-teams.example.json` | `config/codex-teams.local.json` |
+| Gemini tabs | `config/gemini-web.example.json` | `config/gemini-web.local.json` |
+| Claude logins to fail over to | `.config/nanocode/personal.example.json` | `~/.config/nanocode/personal.json` |
+
+Restart nanocode after a change. For a spare machine, install the same version there with its own copies of these files.
+
+Taking over from outside, when the page itself is gone: [`extras/rescue/`](extras/rescue/).
+
+**中文**：发给 Claude 标签的话先落盘，真正开始处理后才删（还没开始就按停止的那条除外），进程死了、服务重启都会补发；没有活进程的「在忙」会自动解开，也可以按停止键，或调上面那个 `force=1` 接口强制解开，排队的话接着发；对话能换到另一个账号接着聊，手动换，或在标签上允许后额度用完自动换；账号页可以登录、修登录、看余额。前两样一直开着，其余按上表把样例复制成 `*.local.json`，改好后重启。备用机器装同一个版本，配置各放各的。页面都打不开时的接管办法见 [`extras/rescue/`](extras/rescue/)。
+
 ## Known limitations
 
 - After a host reboot, each user must run `nanocode login` once to bring their worker back. `loginctl enable-linger <user>` + a per-user `systemctl --user` template will fully automate this (open follow-up).
