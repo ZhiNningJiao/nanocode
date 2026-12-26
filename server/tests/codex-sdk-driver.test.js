@@ -114,7 +114,9 @@ describe('codex sdk driver', () => {
 
     await driver.runCodexTurn(cs, 'summarize repo', 'project-1:codex:tab-1', '/tmp/workspace')
 
-    assert.deepEqual(calls.codexOptions, [{ codexPathOverride: '/tmp/codex-bin' }])
+    const [{ env: { NANOCODE_TURN, ...env }, ...options }] = calls.codexOptions
+    assert.deepEqual(options, { codexPathOverride: '/tmp/codex-bin' })
+    assert.deepEqual(env, { ...process.env }); assert.ok(NANOCODE_TURN, 'the mark its process is found by')
     assert.equal(calls.threadCalls.length, 1)
     assert.deepEqual(calls.threadCalls[0], {
       mode: 'start',
@@ -435,6 +437,37 @@ describe('codex sdk driver', () => {
   function baseClientState() {
     return { codexThreadId: null, busy: false, turnCount: 0, queue: [], clients: new Set(), scrollback: '' }
   }
+
+  it('is busy again before anybody can look when a message waits', async () => {
+    const calls = { codexOptions: [], threadCalls: [], turnCalls: [] }
+    const cs = { codexThreadId: null, busy: false, queue: [], clients: new Set() }
+    const seen = []
+    const driver = createCodexSdkDriver({
+      store: { getSetting: () => null }, codexBroadcast: () => {}, codexBroadcastEvent: () => {},
+      saveQueue: () => { if (!cs.busy) queueMicrotask(() => seen.push(cs.busy)) },
+      rerunTurn: (...a) => driver.runCodexTurn(...a),
+      CodexImpl: createCodexImplFactory([{ events: [{ type: 'turn.completed', usage: {} }] }, { waitFor: new Promise(() => {}) }], calls),
+    })
+    driver.runCodexTurn(cs, 'one', 'p:codex:t', '/tmp'); driver.runCodexTurn(cs, 'two', 'p:codex:t', '/tmp')
+    await new Promise((r) => setTimeout(r, 50))
+    assert.deepEqual(seen, [true])
+  })
+
+  it('what was taken off the tab by force cannot end the turn that came after it', async () => {
+    const gate = createDeferred()
+    const calls = { codexOptions: [], threadCalls: [], turnCalls: [] }
+    const driver = createCodexSdkDriver({ store: { getSetting: () => null }, codexBroadcast: () => {}, codexBroadcastEvent: () => {}, rerunTurn: () => {}, CodexImpl: createCodexImplFactory([{ waitFor: new Promise(() => {}) }], calls) })
+    const cs = { codexThreadId: null, busy: false, queue: [], clients: new Set() }
+    let live
+    const old = driver.occupy(cs, 'p:codex:t', async (isLive) => { live = isLive; await gate.promise })
+    assert.equal(live(), true)
+    assert.deepEqual(driver.forceRelease(cs, 'p:codex:t'), { ok: true, was_busy: true, killed_pid: null })
+    assert.equal(cs.busy, false)
+    driver.runCodexTurn(cs, 'new', 'p:codex:t', '/tmp')
+    const now = cs.currentProc
+    gate.resolve(); await old
+    assert.equal(live(), false); assert.equal(cs.busy, true); assert.equal(cs.currentProc, now)
+  })
 
   it('defaults codexPathOverride to the user-installed CLI and passes codex_model through', async () => {
     const calls = { codexOptions: [], threadCalls: [], turnCalls: [] }

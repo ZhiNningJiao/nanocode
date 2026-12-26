@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy this to codex-teams.local.json (gitignored) to switch on 'Accounts -> ChatGPT teams' and codex tabs that run on one of them. Without that file the feature is off.",
+  "_root": "Where the team logins and their shared conversations live. Created 0700; keep it on a local disk, outside the repo.",
+  "root": "/home/me/.nanocode/codex-teams",
+  "_codexPath": "The codex program to run, 0.177 or newer. pathPrepend goes in front of its PATH, env is added to its environment (a proxy, for example).",
+  "codexPath": "/home/me/codex/bin/codex",
+  "pathPrepend": ["/home/me/node/bin"],
+  "env": { "NO_PROXY": "127.0.0.1,localhost" },
+  "_builtin": "Optional: a ChatGPT login this host already has. It is linked, never copied. Leave it out and every team is added on the page.",
+  "builtin": { "id": "host", "name": "This computer", "login": "/home/me/.codex/auth.json" },
+  "_seats": "Optional: a JSON file that says which standing codex tabs run on which team, for the seat bar: { \"A\": { \"engine\": \"codex\", \"team\": \"team-1\", \"name\": \"Example\", \"profile\": \"seat-a\", \"home\": \"/home/me/seat-a\", \"tab\": \"<tab id>\" } }",
+  "seats": "/home/me/.nanocode/codex-seats.json"
+}

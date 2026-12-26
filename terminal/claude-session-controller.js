@@ -9,6 +9,9 @@ import { createClaudeSdkDriver } from './claude-sdk-driver.js'
 import { createClaudeTmuxDriver } from './claude-tmux-driver.js'
 import { createCodexSdkDriver } from './codex-sdk-driver.js'
 import { loadCodexScrollback } from './codex-history.js'
+import { resolveCodexProfile } from './codex-profile.js'
+import { TEAM_PREFIX, TeamError, isTeamProfile } from './codex-teams.js'
+import { carryThread } from './codex-thread-carry.js'
 import { processGone } from './process-tree.js'
 import { createOpencodeBlockDriver } from './opencode-block-driver.js'
 import { resolveClaudeConfigDir, buildClaudeSpawnEnv, prepareClaudeAuth, claudeAuthForSpawn, bashArgsForAuth, recordTabAuthMode, logClaudeAuth } from './claude-env.js'
@@ -656,6 +659,8 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     for (const client of cs.clients) {
       if (client.readyState === 1) try { client.send(msg) } catch {}
     }
+    // These are news about the account, not activity of the turn (which is over by then).
+    if (event.type === 'nanocode:rate-limits' || event.type === 'nanocode:codex-team') return
     // Feed event into health monitor if registered
     if (_agentHealthMonitor && cs.sessionKey) {
       try {
@@ -1294,7 +1299,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
   // message flushes as the next turn now that the codex driver flushes on
   // interrupt); idle → the message dispatches and runs immediately.
   function injectCodexMessage(sessionKey, text, { sendNow = false } = {}) {
-    const cs = codexSessions.get(sessionKey)
+    const cs = codexSessions.get(sessionKey) || _openProfiledCodexSession(sessionKey)
     if (!cs) return { ok: false, error: 'session not found' }
     if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty text' }
     const trimmed = text.trim()
@@ -1336,6 +1341,28 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     }
     try { store.updateTabMetadata?.(projectId, tabId, { codexThreadId: null }) } catch {}
     return { ok: true, sessionKey, type: 'codex', reset: true }
+  }
+
+  // Continue a team tab's conversation on another ChatGPT team. The session
+  // counts as busy while its thread is copied, so a message sent meanwhile waits
+  // in the queue and runs on the new team.
+  async function switchCodexTeam(projectId, tabId, teamId) {
+    const project = store.getProject(projectId)
+    const tab = project && store.getTab(projectId, tabId)
+    if (!tab || tab.type !== 'codex') throw new TeamError(404, '没有这个 Codex 标签')
+    if (!isTeamProfile(tab.codexProfile)) throw new TeamError(409, '这个标签不是用 ChatGPT 团队开的，不能换团队')
+    const codexProfile = `${TEAM_PREFIX}${teamId}`
+    const { codexHome } = resolveCodexProfile(store, codexProfile)
+    const cs = _getOrCreateCodexSession(projectId, tabId, project)
+    if (cs.codexProfile === codexProfile) return tab
+    if (cs.busy) throw new TeamError(409, '它正在回答，等这句说完，或者先点停止，再换团队')
+    return codexSdkDriver.occupy(cs, cs.sessionKey, async (live) => {
+      const codexThreadId = cs.codexThreadId ? await carryThread({ codexHome, threadId: cs.codexThreadId }) : null
+      if (!live()) throw new TeamError(409, '中途被打断了，团队没换')
+      const updated = store.updateTabMetadata(projectId, tabId, { codexProfile, codexThreadId })
+      Object.assign(cs, { codexProfile, codexThreadId, codexRateLimits: null })
+      return updated
+    })
   }
 
   // Build the in-memory claude session state for a tab that has none yet and
@@ -1948,7 +1975,27 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     }
   }
 
-  function attachCodexSession(ws, { projectId, tabId, project }) {
+  // Which CODEX_HOME a codex tab runs under (for finding its rollout file).
+  function codexHomeFor(cs) {
+    if (cs.codexProfile) {
+      try { return resolveCodexProfile(store, cs.codexProfile).codexHome || null } catch { return null }
+    }
+    return process.env.CODEX_HOME || join(home || homedir(), '.codex')
+  }
+
+  // A profiled tab runs unattended: after a server restart an inject must reach
+  // it without anybody opening it in a browser first. Other codex tabs keep the
+  // attach-first rule.
+  function _openProfiledCodexSession(sessionKey) {
+    const [projectId, type, tabId] = sessionKey.split(':')
+    if (type !== 'codex') return null
+    const project = store.getProject(projectId)
+    const tab = project && store.getTab ? store.getTab(projectId, tabId) : null
+    if (!tab?.codexProfile) return null
+    return _getOrCreateCodexSession(projectId, tabId, project)
+  }
+
+  function _getOrCreateCodexSession(projectId, tabId, project) {
     const sessionKey = codexSessionKeyFor(projectId, tabId)
     let cs = codexSessions.get(sessionKey)
 
@@ -1967,6 +2014,8 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         // codex_effort setting, so sibling codex tabs keep their own effort.
         // The driver reads cs.codexEffortOverride || global codex_effort each turn.
         codexEffortOverride: tab?.effortOverride || null,
+        // Run profile (codex-profile.js): resolved from settings on every turn.
+        codexProfile: tab?.codexProfile || null,
         clients: new Set(),
         scrollback: '',
         eventHistory: [],
@@ -1983,7 +2032,8 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       // a persisted codexThreadId, and only if nothing is in memory yet.
       if (!cs.scrollback && cs.codexThreadId) {
         try {
-          const hydrated = loadCodexScrollback(home, cs.codexThreadId)
+          const codexHome = cs.codexProfile ? codexHomeFor(cs) : null
+          const hydrated = cs.codexProfile && !codexHome ? '' : loadCodexScrollback(home, cs.codexThreadId, cs.codexProfile ? { codexHome, items: isTeamProfile(cs.codexProfile) } : undefined)
           if (hydrated) {
             cs.scrollback = hydrated
             cs._hydratedFromRollout = true
@@ -1994,6 +2044,12 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       }
       codexSessions.set(sessionKey, cs)
     }
+    return cs
+  }
+
+  function attachCodexSession(ws, { projectId, tabId, project }) {
+    const sessionKey = codexSessionKeyFor(projectId, tabId)
+    const cs = _getOrCreateCodexSession(projectId, tabId, project)
 
     if (cs.scrollback && ws.readyState === 1) {
       try { ws.send(JSON.stringify({ type: 'history', data: cs.scrollback })) } catch {}
@@ -2423,7 +2479,9 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         console.log(`[ws:attach] routing ${tabType} to PTY raw (renderMode=terminal)`)
       }
 
-      if (tabType === 'codex' && !project.ssh_host && getCodexDriver() === 'sdk') {
+      // A profiled tab always takes the SDK bridge: the PTY path would start a
+      // plain codex without the profile's login and sandbox.
+      if (tabType === 'codex' && (tab?.codexProfile || (!project.ssh_host && getCodexDriver() === 'sdk'))) {
         console.log('[ws:attach] routing codex to sdk bridge')
         attachCodexSession(ws, { projectId, tabId, project })
         return
@@ -2559,7 +2617,9 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     disposeClaudeSessions,
     injectClaudeMessage,
     injectCodexMessage,
+    codexHomeFor,
     resetCodexThread,
+    switchCodexTeam,
     ensureClaudeSession,
     recoverOutbox,
     turnHealth,

@@ -59,6 +59,7 @@ export function createTab(projectId, opts = {}) {
   if (opts.favorite === true) body.favorite = true
   if (typeof opts.favoriteOrder === 'number') body.favoriteOrder = opts.favoriteOrder
   if (opts.renderMode) body.renderMode = opts.renderMode
+  if (opts.codexProfile) body.codexProfile = opts.codexProfile
   if (opts.modelOverride) body.modelOverride = opts.modelOverride
   if (opts.effortOverride) body.effortOverride = opts.effortOverride
   return request(`/projects/${projectId}/tabs`, {

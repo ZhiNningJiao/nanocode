@@ -2239,6 +2239,9 @@ function setupChatInput() {
   // no fixed model whitelist, so "Custom…" reveals a text input for any model
   // name the user types (e.g. gpt-5.6-sol, o7).
   async function showCodexModelPicker() {
+    // A ChatGPT team tab picks among its team's models — and among the teams.
+    const teamBar = tabManager?.tabs.find((t) => t.id === tabManager.activeId)?.teamBar
+    if (teamBar) { teamBar.open(); return }
     let curModel = ''
     let curEffort = ''
     let configModel = null

@@ -9,6 +9,8 @@
  * activeId is local-per-device (each browser remembers its own focused tab).
  */
 
+import { mountTeamBar, pickTeamForNewTab } from './codex-team-bar.js'
+import { teamApi } from './codex-team-format.js'
 import { TerminalPane } from './terminal-pane.js'
 import { getEnabledTabTypes } from './tab-types.js'
 import { fetchTabs, createTab, deleteTab, patchTab, setTabFavorite } from './api.js'
@@ -308,6 +310,8 @@ export class TabManager {
           renderMode: t.renderMode || '',
           modelOverride: t.modelOverride || '',
           effortOverride: t.effortOverride || '',
+          codexProfile: t.codexProfile || '',
+
         })
       } else {
         if (local.label !== t.label) local.label = t.label
@@ -320,9 +324,12 @@ export class TabManager {
         local.favorite = t.favorite === true
         if (typeof t.favoriteOrder === 'number') local.favoriteOrder = t.favoriteOrder
         else if (!local.favorite) local.favoriteOrder = undefined
+        const ran = [local.codexProfile, local.modelOverride, local.effortOverride].join()
         local.modelOverride = t.modelOverride || ''
         local.effortOverride = t.effortOverride || ''
         local.renderMode = t.renderMode || ''
+        local.codexProfile = t.codexProfile || ''
+        if (ran !== [local.codexProfile, local.modelOverride, local.effortOverride].join()) local.teamBar?.refresh()
       }
     }
 
@@ -496,6 +503,8 @@ export class TabManager {
       renderMode: opts.renderMode || '',
       modelOverride: opts.modelOverride || '',
       effortOverride: opts.effortOverride || '',
+      codexProfile: opts.codexProfile || '',
+
     })
 
     if (willSwapToBlock) {
@@ -507,6 +516,7 @@ export class TabManager {
         paneEl.innerHTML = ''
         const blockOpts = useClaudeRenderer ? { ...paneOpts, tabType: type } : paneOpts
         tab.pane = new Cls(paneEl, blockOpts)
+        if (tab.codexProfile.startsWith('team:')) tab.teamBar = mountTeamBar(paneEl, { projectId: this.projectId, tab })
         // If this tab is already the active tab, re-fire onActiveChange so
         // terminal-view.js's activePane updates from the disposed
         // TerminalPane placeholder to the real block renderer. Without this,
@@ -810,6 +820,21 @@ export class TabManager {
     this._scrollActiveIntoView()
   }
 
+  /** Hosts with ChatGPT teams get an entry of their own under the plain Codex one. */
+  async _offerCodexTeams(codexItem) {
+    if (!(await teamApi('GET')).enabled) return
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.className = 'tab-new-menu-item'
+    item.innerHTML = `<span class="tab-new-menu-icon">${TYPE_ICON_SVG.codex}</span><span class="tab-new-menu-label">Codex · ChatGPT 团队</span><span class="tab-new-menu-hint">Astra 6.3</span>`
+    item.addEventListener('click', async () => {
+      this._closeNewTabMenu()
+      const opts = await pickTeamForNewTab()
+      if (opts && !(await this.newTab('codex', opts))) alert('标签没开成。ChatGPT 团队只能在这台服务器自己的项目里用。')
+    })
+    codexItem.after(item)
+  }
+
   _showNewTabMenu(anchor) {
     // Dismiss any open menu
     this._closeNewTabMenu()
@@ -867,7 +892,7 @@ export class TabManager {
     const rect = anchor.getBoundingClientRect()
     menu.style.position = 'fixed'
     menu.style.top = (rect.bottom + 6) + 'px'
-    menu.style.left = rect.left + 'px'
+    menu.style.left = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8)) + 'px' // on a phone the "+" sits at the right edge
     this._menuEl = menu
     // Click-outside closes
     setTimeout(() => {

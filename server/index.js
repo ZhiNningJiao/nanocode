@@ -27,6 +27,8 @@ import { PLUGINS_SETTING_KEY, isPluginEnabled } from './plugins-state.js'
 import { createCommandCenterRoutes } from './command-center.js'
 import { createPoolLoginRoutes } from './pool-login-routes.js'
 import { createPromptSkillsRoutes } from './prompt-skills-routes.js'
+import { createCodexTeamRoutes } from './codex-team-routes.js'
+
 import { isSystemModeEnabled } from './system-mode-flag.js'
 import { installLogFile } from './log-file.js'
 import { AUTH_SETTING_KEY, LOGIN_PATH, LOGIN_API_PATH, createTokenAuth, markRemoteEntrySocket } from './token-auth.js'
@@ -757,6 +759,10 @@ app.use(createPoolLoginRoutes())
 // production text from /api/prompt-skills/:name/prompt even when nobody has
 // the page open.
 app.use(createPromptSkillsRoutes())
+
+// ─── ChatGPT teams for codex tabs — see terminal/codex-teams.js ─────────────
+app.use(createCodexTeamRoutes())
+
 
 // The machine board is an optional plugin (default off): its SSH poll runs
 // only while the plugin is switched on (plugins_enabled), not "whether or not

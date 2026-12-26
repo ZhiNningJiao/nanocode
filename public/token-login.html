@@ -20,6 +20,7 @@
       button:disabled { opacity: .5; cursor: default; }
       #err { color: #ff8a80; font-size: 13px; min-height: 1.4em; }
     </style>
+    <link rel="stylesheet" href="/login-accounts.css" />
   </head>
   <body>
     <form id="login" autocomplete="off">
@@ -29,6 +30,13 @@
       <button id="submit" type="submit">登录</button>
       <div id="err" role="alert"></div>
     </form>
+    <main id="accounts" hidden>
+      <header><h1>账号</h1><a class="open-app" href="/">进入 nanocode</a></header>
+      <section id="codex-teams"></section>
+      <h2>Claude</h2>
+      <div id="claude-pools"></div>
+    </main>
+    <script type="module" src="/js/login-accounts.js"></script>
     <script>
       (function () {
         var form = document.getElementById('login')

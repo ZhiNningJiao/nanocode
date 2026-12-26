@@ -9299,3 +9299,20 @@ body.workspace-active .landing-overlay { display: none; }
   .psk-overlay { padding: 0; }
   .psk-hrow { flex-direction: column; align-items: stretch; }
 }
+
+/* ── ChatGPT team tab: the bar on top, and the team / model / depth dialog ── */
+.ctb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; flex: none; padding: 6px var(--s-4); border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
+.ctb b { color: var(--text); }
+.ctb span { flex: 1 1 auto; }
+.ctb em { flex-basis: 100%; font-style: normal; color: var(--text); }
+.ctb button, .ctb-go { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text); font-size: 13px; padding: 4px 10px; cursor: pointer; }
+.ctb a, .ctb-foot a { color: var(--text-secondary); text-decoration: underline; }
+.ctb-spent { background: var(--warning-bg); }
+.ctb-spent [data-act="next"] { border-color: var(--warning); font-weight: 600; }
+/* above the floating Chat button */
+.ctb-dialog { z-index: 10001; }
+.ctb-fields { display: grid; gap: 12px; padding: 16px; }
+.ctb-fields label { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+.ctb-fields select { font-size: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text); width: 100%; }
+.ctb-foot { display: flex; align-items: center; justify-content: space-between; padding: 0 16px 16px; font-size: 13px; }
+.ctb-go { padding: 8px 18px; font-size: 14px; font-weight: 600; }

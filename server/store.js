@@ -235,6 +235,11 @@ export function createStore(filePath = ':memory:') {
         }
       } else if (type === 'codex') {
         tab.codexThreadId = opts.codexThreadId || null
+        // Named run profile (terminal/codex-profile.js): program, CODEX_HOME,
+        // environment and sandbox for this tab. Fixed at creation — a tab made
+        // read-only cannot be switched to another profile later; only a ChatGPT
+        // team tab can move, and only to another team (switchCodexTeam).
+        if (opts.codexProfile) tab.codexProfile = opts.codexProfile
       } else if (type === 'tmux') {
         tab.tmuxTarget = opts.tmuxTarget || null
       } else if (type === 'fable5' || type === 'opencode') {
@@ -325,7 +330,7 @@ export function createStore(filePath = ':memory:') {
       if (!data.tabs[projectId]) return null
       const tab = data.tabs[projectId].find((t) => t.id === tabId)
       if (!tab) return null
-      const allowed = ['claudeSessionId', 'claudeSessionStarted', 'codexThreadId', 'pendingQueue', 'tmuxTarget', 'claudeConfigDir', 'claudeSessionCwd', 'persona', 'opencodeSessionId', 'allowTeamFailover', 'modelOverride', 'effortOverride', 'favorite', 'favoriteOrder', 'renderMode', 'authMode', 'authModeDetail', 'authModeAt']
+      const allowed = ['claudeSessionId', 'claudeSessionStarted', 'codexThreadId', 'codexProfile', 'pendingQueue', 'tmuxTarget', 'claudeConfigDir', 'claudeSessionCwd', 'persona', 'opencodeSessionId', 'allowTeamFailover', 'modelOverride', 'effortOverride', 'favorite', 'favoriteOrder', 'renderMode', 'authMode', 'authModeDetail', 'authModeAt']
       let changed = false
       for (const key of allowed) {
         if (Object.prototype.hasOwnProperty.call(patch, key)) {

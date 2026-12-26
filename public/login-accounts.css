@@ -1,0 +1,46 @@
+/* /login, signed in: Claude pools + ChatGPT teams. Self-contained — the page does not load style.css. */
+#accounts { --border: #2b2c27; --dim: #9a978f; --ok: #b7e07a; --no: #ff9d8f; width: min(720px, 100vw - 32px); margin: 32px 0 48px; }
+#accounts[hidden], #login[hidden] { display: none; }
+#accounts header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#accounts h1 { font-size: 20px; margin: 0; }
+#accounts h2 { font-size: 16px; margin: 32px 0 8px; }
+#accounts h3 { font-size: 15px; margin: 0; }
+#accounts h3 small { font-weight: 400; font-size: 12px; color: var(--dim); margin-left: 6px; }
+#accounts p { font-size: 14px; }
+#accounts a { color: #c9f26b; }
+#accounts form { width: auto; }
+#accounts button, #accounts select, #accounts input, #accounts .rp-btn-sm { font-size: 14px; padding: 8px 12px; border-radius: 6px; }
+#accounts button, #accounts .rp-btn-sm { background: #22231f; color: #e8e6e1; border: 1px solid #3a3a36; font-weight: 500; text-decoration: none; }
+#accounts .ct-main, #accounts .open-app { background: #c9f26b; color: #0b0c0a; border-color: #c9f26b; font-weight: 600; }
+#accounts select, #accounts .rp-input { border: 1px solid #3a3a36; background: #161714; color: inherit; }
+#accounts .open-app { padding: 8px 14px; border-radius: 6px; font-size: 14px; text-decoration: none; }
+#accounts .ccq-card, .ct-team, .ct-add { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-top: 8px; }
+#accounts .ccq-pool { font-weight: 700; font-size: 15px; }
+#accounts .ccq-sub { font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+#accounts .ccq-signin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ct-state { margin: 6px 0 10px; }
+.ct-state .ct-ok, .ct-login .ct-ok { color: var(--ok); }
+.ct-state .ct-no, .ct-login .ct-no, .ct-err { color: var(--no) !important; }
+.ct-err:empty { display: none; }
+.ct-state details, .ct-now details, .ct-login details { margin-top: 4px; font-size: 12px; color: var(--dim); }
+.ct-state code, .ct-now code, .ct-login code { overflow-wrap: anywhere; }
+.ct-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.ct-form form { margin-top: 12px; }
+#accounts .ct-big { display: block; width: 100%; box-sizing: border-box; font-size: 17px; padding: 16px; }
+.ct-login { border: 1px solid #c9f26b; border-radius: 8px; padding: 12px 14px; margin-top: 8px; }
+.ct-slot .ct-login { margin: 0 0 12px; }
+.ct-login[hidden] { display: none; }
+.ct-login .ct-acts { margin-top: 10px; }
+#accounts .ct-how { font-size: 15px; color: #e8e6e1; }
+.ct-login textarea { font: 16px/1.4 ui-monospace, monospace; width: 100%; box-sizing: border-box; padding: 12px; border-radius: 6px; border: 1px solid #3a3a36; background: #161714; color: inherit; resize: vertical; }
+.ct-add { margin-top: 16px !important; }
+.ct-add summary { font-size: 13px; color: var(--dim); cursor: pointer; }
+.ct-add details[open] > * + * { margin-top: 10px; }
+.ct-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.ct-row label { flex: 1 1 140px; }
+#accounts label { display: grid; gap: 4px; font-size: 12px; color: var(--dim); }
+#accounts label input, #accounts label select { font-family: inherit; color: #e8e6e1; min-width: 0; width: 100%; box-sizing: border-box; }
+.ct-now:empty { display: none; }
+.ct-now .ct-ok { color: var(--ok); }
+.ct-now .ct-no { color: var(--no); }
+@media (max-width: 480px) { #accounts { margin-top: 16px; } #accounts input, #accounts select { font-size: 16px; } }

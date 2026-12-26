@@ -31,11 +31,12 @@ function isDir(p) {
 /**
  * Find the newest rollout jsonl whose filename contains threadId. Searches
  * ~/.codex/sessions/YYYY/MM/DD newest-first and early-returns on the first
- * match (a thread lives in exactly one rollout file).
+ * match (a thread lives in exactly one rollout file). `codexHome` is the
+ * CODEX_HOME the thread ran under, when it is not ~/.codex.
  */
-export function resolveCodexRolloutPath(home, threadId) {
-  if (!home || !threadId) return null
-  const base = join(home, '.codex', 'sessions')
+export function resolveCodexRolloutPath(home, threadId, codexHome = null) {
+  if ((!home && !codexHome) || !threadId) return null
+  const base = join(codexHome || join(home, '.codex'), 'sessions')
   if (!existsSync(base)) return null
   const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0) // reverse-lexicographic = newest date first
   const years = safeList(base).filter((y) => isDir(join(base, y))).sort(desc)
@@ -98,8 +99,10 @@ function parseCmd(argumentsJson) {
 
 /**
  * Reconstruct scrollback text from a rollout jsonl. Returns '' on any failure.
+ * `items`: also read the item_completed records, the only place codex 0.177
+ * keeps what was said and run (on for ChatGPT team tabs).
  */
-export function reconstructCodexScrollback(jsonlPath, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
+export function reconstructCodexScrollback(jsonlPath, { maxBytes = DEFAULT_MAX_BYTES, items = false } = {}) {
   if (!jsonlPath || !existsSync(jsonlPath)) return ''
   let raw
   try { raw = readFileSync(jsonlPath, 'utf-8') } catch { return '' }
@@ -117,6 +120,12 @@ export function reconstructCodexScrollback(jsonlPath, { maxBytes = DEFAULT_MAX_B
       } else if (p.type === 'agent_message' && typeof p.message === 'string' && p.message.trim()) {
         // agent_message carries the assistant's visible text (phase commentary|final).
         out.push(ensureNl(p.message.trim()))
+      } else if (items && p.type === 'item_completed') {
+        const { type, content, command } = p.item
+        const text = (content || []).map((c) => c.text || '').join('').trim()
+        if (type === 'UserMessage' && text) out.push(`› ${text}\n`)
+        else if (type === 'AgentMessage' && text) out.push(ensureNl(text))
+        else if (type === 'CommandExecution') out.push(`Running: ${command.at(-1)}\n`)
       } else if (p.type === 'task_complete') {
         out.push(TURN_SEPARATOR)
       }
@@ -148,7 +157,7 @@ export function reconstructCodexScrollback(jsonlPath, { maxBytes = DEFAULT_MAX_B
  * Convenience: resolve + reconstruct in one call. Returns '' if no rollout.
  */
 export function loadCodexScrollback(home, threadId, opts) {
-  const path = resolveCodexRolloutPath(home, threadId)
+  const path = resolveCodexRolloutPath(home, threadId, opts?.codexHome)
   if (!path) return ''
   return reconstructCodexScrollback(path, opts)
 }

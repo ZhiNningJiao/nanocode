@@ -42,6 +42,9 @@ config/dispatch.local.json
 # phone input board — real chat id / owner id, never committed
 config/phone-input.local.json
 
+# ChatGPT teams — real paths and proxy, never committed
+config/codex-teams.local.json
+
 # services / agents — real internal hosts, never committed (public-repo hygiene)
 server/services-config.local.json
 server/agents-config.local.json
@@ -56,4 +59,5 @@ server/agents-config.local.json
 /evidence.md
 *.orig
 *.pre-*
+*.bak-*
 test-results/

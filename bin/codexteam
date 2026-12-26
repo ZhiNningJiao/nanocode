@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""codexteam：在终端里把 ChatGPT team 的 Codex 令牌放进 nanocode。自己粘，屏幕上不显示，不进聊天记录、不进命令行参数。
+用法：在这台机器的终端里跑 codexteam    （加 --list 只看放了哪几个）
+核对和存放都是本机 nanocode 服务做的，跟网页上「账号 → ChatGPT 团队」是同一份（terminal/codex-teams.js）。"""
+import json, os, re, sys, termios, time, urllib.error, urllib.request
+
+URL = os.environ.get("CODEXTEAM_URL", "http://127.0.0.1:9475") + "/api/codex/teams"
+
+
+def ask(text):
+    try:
+        return input(text).strip()
+    except EOFError:
+        return ""
+
+
+def ask_hidden(text):
+    """不回显地读一行。关掉整行模式：那个模式一行最多 4095 个字，长令牌会被截断。"""
+    sys.stdout.write(text); sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    if not os.isatty(fd):
+        return sys.stdin.readline()
+    old = termios.tcgetattr(fd)
+    new = termios.tcgetattr(fd)
+    new[3] &= ~(termios.ECHO | termios.ICANON)
+    out = b""
+    try:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, new)
+        while not out.endswith((b"\n", b"\r", b"\x04")):
+            c = os.read(fd, 4096)
+            if not c:
+                break
+            if c in (b"\x7f", b"\x08"):
+                out = out[:-1]
+                continue
+            out += c
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        print()
+    return out.decode("utf-8", "replace")
+
+
+def call(body=None):
+    """→ 服务的回话；说不通就退出，不留半截"""
+    req = urllib.request.Request(URL, data=None if body is None else json.dumps(body).encode(), headers={"content-type": "application/json"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20) as r:
+            got = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            return {"error": json.load(e)["error"]}
+        except (ValueError, KeyError):
+            sys.exit("nanocode 服务还是老版，没有「ChatGPT 团队」。等它重启完再来。")
+    except OSError as e:
+        sys.exit("连不上本机的 nanocode 服务（%s）：%s" % (URL, e))
+    if not got["enabled"]:
+        sys.exit("这台机器的 nanocode 没有打开「ChatGPT 团队」。")
+    return got
+
+
+def said(t):
+    c = t["check"] or {"say": "还没核对过"}
+    return c["say"] + (" 要改的地方：" + c["where"] if c.get("where") else "")
+
+
+def put(name, token):
+    """放一个 team。→ 成没成"""
+    got = call({"name": name, "token": token})
+    if "error" in got:
+        print("没放进去：" + got["error"])
+        return False
+    print("正在向 OpenAI 核对，再问 Astra 6.3 一句，一分钟内出结果…", flush=True)
+    tid = got["id"]
+    while True:
+        t = next((t for t in got["teams"] if t["id"] == tid), None)
+        if not t:
+            print("没放进去：放的中途被人在网页上删掉了。")
+            return False
+        if not t["checking"]:
+            break
+        time.sleep(1)
+        got = call()
+    if t["replaceFailed"]:
+        print("「%s」没换上，还在用原来的：%s" % (t["name"], said({"check": t["replaceFailed"]})))
+        return False
+    print("「%s」%s：%s" % (t["name"], "放好了" if t["canRetry"] else "没放进去", said(t)))
+    return t["canRetry"]
+
+
+def show():
+    have = [t for t in call()["teams"] if t["canRetry"]]
+    print("\n现在放着 %d 个 team：" % len(have) if have else "\n现在一个 team 都没放。")
+    for t in have:
+        print("  %s（%s）：%s" % (t["name"], "跟着 Windows 上的 Codex 走" if t["followsWindows"] else "登录来的，自动续期" if t["signedIn"] else "末四位 %s，%s 放的" % (t["last4"], (t["added"] or "?")[5:16]), said(t)))
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        return show()
+    call()
+    print("一次放一个 team：先起个名字，再粘令牌。粘的时候屏幕上什么都不显示，是正常的。")
+    try:
+        while True:
+            name = re.sub(r"[\x00-\x1f\x7f]", "", ask("\n这个 team 叫什么（自己起，认得出就行；没有了就直接按回车）："))[:40]
+            if not name:
+                break
+            while True:
+                token = re.sub(r"\x1b\[20[01]~|[\x00-\x20\x7f]", "", ask_hidden("把「%s」的令牌粘进来，按回车：" % name))
+                if not token:
+                    print("没收到令牌，跳过「%s」。" % name)
+                if not token or put(name, token) or ask("再粘一次？直接回车就再来，输 n 跳过：").lower().startswith("n"):
+                    break
+            token = ""
+        show()
+    except KeyboardInterrupt:
+        print("\n停了。已经放好的不受影响。")
+
+
+if __name__ == "__main__":
+    main()
