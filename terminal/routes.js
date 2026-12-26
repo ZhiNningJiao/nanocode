@@ -253,6 +253,8 @@ export function createTerminalRoutes(store, opts = {}) {
         tabId: parts[2] || null,
         claudeSessionId: cs.claudeSessionId || null,
         busy: !!cs.busy,
+        // Is "busy" real? pid, procAlive, lastOutputAgeSec, queued, oldestQueuedSec, startError
+        ...sessionController.turnHealth(cs, key),
         cwd: cs.cwd || null,
         tabLabel: cs.tabLabel || '',
       })
@@ -266,7 +268,7 @@ export function createTerminalRoutes(store, opts = {}) {
         tabId: parts[2] || null,
         busy: !!cs.busy,
         cwd: cs.cwd || null,
-        tabLabel: cs.tabLabel || '',
+        tabLabel: store.getTab?.(parts[0], parts[2])?.label || '',
       })
     }
     for (const key of sessions.listAllSessionKeys()) {

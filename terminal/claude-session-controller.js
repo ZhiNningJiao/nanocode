@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { platform } from 'node:os'
+import { homedir, platform } from 'node:os'
+import { readFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import { join } from 'node:path'
 import * as sessions from './sessions.js'
 import { buildReplaySeed, buildUserReplayId, resolveSessionJsonlAsync, parseJsonlHistoryTailAsync } from './claude-history.js'
@@ -7,12 +9,14 @@ import { createClaudeSdkDriver } from './claude-sdk-driver.js'
 import { createClaudeTmuxDriver } from './claude-tmux-driver.js'
 import { createCodexSdkDriver } from './codex-sdk-driver.js'
 import { loadCodexScrollback } from './codex-history.js'
+import { processGone } from './process-tree.js'
 import { createOpencodeBlockDriver } from './opencode-block-driver.js'
 import { resolveClaudeConfigDir, buildClaudeSpawnEnv, prepareClaudeAuth, claudeAuthForSpawn, bashArgsForAuth, recordTabAuthMode, logClaudeAuth } from './claude-env.js'
 import { resolvePersonaPrompt, framePersonaPrompt } from './personas.js'
 import { copyTranscriptToTeam, moveSessionToTeam } from './team-failover.js'
 import { pathExists, readdirSafe, timedFs } from './bounded-scan.js'
 import { spawnInDir } from './spawn-in-dir.js'
+import { createTurnOutbox, messageOrigin } from './turn-outbox.js'
 import { acquireSessionLock, releaseSessionLock, stealSessionLock, getLockHolder, isOwnLock, touchSessionLock, boundLockOp, LOCK_OP_TIMEOUT_MS } from './session-lock.js'
 
 // cli driver binary. Unset → plain `claude` resolved by the login shell's PATH
@@ -469,12 +473,12 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       if (cs._lockWatchBusy) {
         cs._lockWatchSkips++
         if (++streak === 1) {
-          console.warn(`[claude:lock] :${port} ${cs.sessionKey}: lock-watch tick still running after ${Date.now() - tickStartedAt}ms (lock dir slow?) — skipping this beat`)
+          console.warn(`[claude:lock] :${port} ${cs.sessionKey}: lock-watch tick still running after ${Math.round(performance.now() - tickStartedAt)}ms (lock dir slow?) — skipping this beat`)
         }
         return
       }
       cs._lockWatchBusy = true
-      tickStartedAt = Date.now()
+      tickStartedAt = performance.now()
       try {
         // Use the stable lock session ID (captured at acquire/steal time) instead
         // of cs.claudeSessionId, which is mutable — the SDK driver updates it from
@@ -519,7 +523,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       } finally {
         cs._lockWatchBusy = false
         if (streak > 0) {
-          console.warn(`[claude:lock] :${port} ${cs.sessionKey}: lock-watch tick took ${Date.now() - tickStartedAt}ms; skipped ${streak} beat(s)`)
+          console.warn(`[claude:lock] :${port} ${cs.sessionKey}: lock-watch tick took ${Math.round(performance.now() - tickStartedAt)}ms; skipped ${streak} beat(s)`)
           streak = 0
         }
       }
@@ -555,6 +559,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         _broadcastLockBanner(cs, false, null, '会话已恢复为可编辑模式')
       }
       _startLockWatch(cs)
+      deliverLeftovers(cs)
     }).catch((err) => {
       cs._lockPending = false
       console.error(`[claude:lock] ${cs.sessionKey}: late ${what} for session ${lockSid} failed: ${err?.message || err}`)
@@ -687,7 +692,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     claudeBroadcast,
     broadcastUserEcho,
     rerunTurn: (...args) => dispatchClaudeTurn(...args),
-    runCliFallback: (...args) => runClaudeCliTurn(...args),
+    runCliFallback: (cs, userText, sessionKey, cwd) => acceptCliMessage(cs, userText, sessionKey, cwd, messageOrigin(userText)),
     onClaudeSpawn: ({ sessionKey, pid, proxy }) => {
       if (_agentHealthMonitor && sessionKey && Number.isFinite(pid)) {
         try {
@@ -743,9 +748,9 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
 
   // Housekeeping only (claude's ~/.claude/sessions/<pid>.json of dead pids):
   // async and fire-and-forget — the dir sits under the shared home.
-  let _lastGcMs = 0
+  let _lastGcMs = -Infinity
   async function gcClaudeSessions() {
-    const now = Date.now()
+    const now = performance.now()
     if (now - _lastGcMs < 60_000) return
     _lastGcMs = now
     const sessDir = join(home, '.claude', 'sessions')
@@ -773,235 +778,145 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     return { args: bashArgsForAuth(launchCmd, auth), env: buildClaudeSpawnEnv(process.env, { configDir, auth }), auth }
   }
 
-  // A CLI turn whose credential cannot be determined does not start: it ends
-  // with a visible spawn error instead of guessing a credential.
-  function cliAuthUnresolved(cs, sessionKey) {
-    try {
-      claudeAuthForSpawn(cs, resolveClaudeConfigDir({ cs, store, home }))
-      return false
-    } catch (err) {
-      console.error(`[claude:spawn] ${sessionKey}: ${err.message}`)
-      claudeBroadcast(cs, { type: 'result', subtype: 'error' })
-      claudeBroadcast(cs, { type: 'system', subtype: 'spawn_error', text: err.message })
-      return true
-    }
-  }
+  // ── CLI driver: one claude process per turn ─────────────────────────────────
+  //
+  // Life of a message: outbox (on disk) → prompt of a turn → claude has it in the
+  // session file ("begun") → removed from the outbox. Every way a turn can fail to
+  // begin ends in failCliTurn(), which frees the tab and tries again; nothing that
+  // happens between "busy" and "begun" can keep the tab busy or lose the message.
+  //
+  // All ages and time limits here use the monotonic clock: a host's
+  // wall clock may be stepped back at any time (WSL2 does it every 30 s).
+  const mono = () => performance.now()
+  const GONE_MS = 5_000       // a killed or half-exited process is waited for this long, then written off
+  const NO_PROC_MS = 10_000   // busy without ever getting a process
+  // claude writes the prompt to the session file ~0.1 s after its first output
+  // (measured, 2.1.283). Killed before that, the next --resume knows nothing of it.
+  const SAVED_MS = 3_000
+  const RETRY_MS = [1_000, 3_000, 10_000, 60_000] // last one repeats
+  const outbox = createTurnOutbox({ dir: store.dataDir ? join(store.dataDir, 'outbox', String(port ?? 'default')) : null })
 
-  // ── Layer 2: --continue fallback ─────────────────────────────────────────────
-  // Called when --resume <sid> fails with "No conversation found". Spawns claude
-  // with --continue (picks the most recent jsonl in cwd) and updates cs.claudeSessionId
-  // from the init event. If --continue also fails (no jsonl), falls back to new session.
-  function _runClaudeCliContinueFallback(cs, userText, sessionKey, cwd) {
-    if (cliAuthUnresolved(cs, sessionKey)) { cs.busy = false; return }
-    cs.busy = true
-    cs.currentProc = null
-
-    const claudeModel = cs.claudeModelOverride || store.getSetting('claude_model') || ''
-    const claudeEffort = cs.claudeEffortOverride || store.getSetting('claude_effort') || ''
-    const cacheTtl = store.getSetting('claude_cache_ttl') || ''
-    const globalPerm = store.getSetting('global_permission') || 'full-auto'
-    const tabLabel = cs.tabLabel || ''
-
-    const launchArgs = [
-      '--print',
-      '--output-format=stream-json',
-      '--verbose',
-      '--include-partial-messages',
-      '--continue',
-    ]
-
-    if (globalPerm === 'auto-edits') {
-      launchArgs.push('--permission-mode', 'acceptEdits')
-    } else if (globalPerm === 'ask') {
-      launchArgs.push('--permission-mode', 'default')
-    } else {
-      // full-auto (default)
-      launchArgs.push('--dangerously-skip-permissions')
-    }
-
-    if (claudeModel) launchArgs.push('--model', claudeModel)
-    if (claudeEffort) launchArgs.push('--effort', claudeEffort)
-    if (cacheTtl === '1h') launchArgs.push('--betas', 'extended-cache-ttl-2025-04-11')
-    if (tabLabel) launchArgs.push('--name', tabLabel)
-    // 需求8: persona injection (CLI flag). Re-applied every turn so the persona
-    // survives resume/reconnect. Empty prompt = no flag (no-op).
-    if (cs.personaPrompt) launchArgs.push('--append-system-prompt', cs.personaPrompt)
-
-    launchArgs.push('--')
-    launchArgs.push(userText)
-
-    const escapedArgs = launchArgs.map((a) => sq(a))
-    const launchCmd = `exec ${claudeCliBin()} ${escapedArgs.join(' ')}`
-
-    console.log(`[claude:continue-fallback:spawn] sessionKey=${sessionKey}`)
-    const launch = buildClaudeCliLaunch(cs, launchCmd)
-    const proc = spawnInDir('bash', launch.args, { // cwd on /jfs: chdir in the child
-      cwd,
-      env: launch.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    })
-    logClaudeAuth('[claude:auth]', sessionKey, launch.auth)
-    recordTabAuthMode(store, sessionKey, launch.auth)
-    trackClaudeMainProcess(sessionKey, proc)
-    proc._nanocodeInterrupted = false
-    cs.currentProc = proc
-    cs.turnCount++  // count this as turn 1
-
-    let lineBuffer = ''
-    let _continueAlsoFailed = false
-    // Track whether CLI already emitted a result event via stdout (to avoid double-broadcast)
-    let _sawResultFromStdout = false
-
-    proc.stdout.on('data', (chunk) => {
-      lineBuffer += chunk.toString('utf8')
-      const lines = lineBuffer.split('\n')
-      lineBuffer = lines.pop()
-      for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        let event
-        try { event = JSON.parse(trimmed) } catch { continue }
-        // Capture the new sessionId from the init event
-        if (event?.type === 'system' && event?.subtype === 'init' && event?.session_id) {
-          if (event.session_id !== cs.claudeSessionId) {
-            console.log(`[claude:continue-fallback] ${sessionKey}: updated sessionId ${cs.claudeSessionId} -> ${event.session_id}`)
-            cs.claudeSessionId = event.session_id
-            if (store.updateTabMetadata) {
-              const [projectId, , tabId] = sessionKey.split(':')
-              store.updateTabMetadata(projectId, tabId, { claudeSessionId: event.session_id })
-            }
-          }
-        }
-        if (event?.type === 'result') _sawResultFromStdout = true
-        claudeBroadcast(cs, event)
-      }
-    })
-
-    proc.stderr.on('data', (chunk) => {
-      const text = chunk.toString('utf8').trim()
-      if (!text) return
-      if (text.includes('No conversation found') || text.includes('no conversation') ||
-          text.includes('no session') || text.includes('Session not found')) {
-        _continueAlsoFailed = true
-        console.warn(`[claude:continue-fallback] ${sessionKey}: --continue also failed, will open new session`)
-        return
-      }
-      console.warn(`[claude:continue-fallback:stderr] ${sessionKey}: ${text.slice(0, 120)}`)
-    })
-
-    proc.on('exit', (code, signal) => {
-      cs.busy = false
-      cs.currentProc = null
-
-      if (_continueAlsoFailed) {
-        // Layer 3: open new session
-        const newSessionId = randomUUID()
-        cs.claudeSessionId = newSessionId
-        cs.turnCount = 0
-        cs.explicitSessionId = false
-        if (store.updateTabMetadata) {
-          const [projectId, , tabId] = sessionKey.split(':')
-          store.updateTabMetadata(projectId, tabId, { claudeSessionId: newSessionId })
-        }
-        claudeBroadcast(cs, {
-          type: 'system', subtype: 'continue_fallback',
-          text: `[--continue also failed — starting fresh new session]`,
-        })
-        setImmediate(() => dispatchClaudeTurn(cs, userText, sessionKey, cwd))
-        return
-      }
-
-      const wasInterrupted = signal === 'SIGINT' || proc._nanocodeInterrupted === true
-      // CLI already emitted result/error_during_execution via stdout when interrupted.
-      // Only broadcast a result here if CLI did NOT emit one.
-      if (!_sawResultFromStdout) {
-        const doneEvent = { type: 'result', subtype: wasInterrupted ? 'error_during_execution' : 'success' }
-        claudeBroadcast(cs, doneEvent)
-      }
-      if (code !== 0 && code != null && !wasInterrupted && !_continueAlsoFailed) {
-        claudeBroadcast(cs, { type: 'system', subtype: 'stderr', text: `claude exited with code ${code}` })
-      }
-
-      if (!Array.isArray(cs.queue)) cs.queue = []
-      // On interrupt: auto-flush queued messages unless setting disabled.
-      const autoFlushOnInterrupt = store.getSetting('auto_flush_queue_on_interrupt') !== '0'
-      const forceFlush = cs._forceFlushQueue === true
-      cs._forceFlushQueue = false
-      if (cs.queue.length > 0) {
-        if (forceFlush || !wasInterrupted || autoFlushOnInterrupt) {
-          const allQueued = cs.queue.splice(0)
-          const combinedText = allQueued.join('\n\n')
-          if (wasInterrupted && !forceFlush) {
-            claudeBroadcast(cs, { type: 'system', subtype: 'info', text: `Resuming with ${allQueued.length} queued message${allQueued.length !== 1 ? 's' : ''}…` })
-          }
-          setImmediate(() => dispatchClaudeTurn(cs, combinedText, sessionKey, cwd))
-        }
-      }
-    })
-
-    proc.on('error', (err) => {
-      cs.busy = false
-      cs.currentProc = null
-      claudeBroadcast(cs, { type: 'result', subtype: 'error' })
-      claudeBroadcast(cs, { type: 'system', subtype: 'spawn_error', text: err.message })
-    })
-  }
-
-  function runClaudeCliTurn(cs, userText, sessionKey, cwd) {
+  // Take a message for a CLI turn: runs now when idle, else with the next turn.
+  function acceptCliMessage(cs, userText, sessionKey, cwd, origin) {
     const quietQueue = cs._quietQueueOnce === true
     cs._quietQueueOnce = false
-    if (cs.busy) {
-      if (!Array.isArray(cs.queue)) cs.queue = []
-      cs.queue.push(userText)
-      if (!quietQueue) {
-        const queuedEvent = {
-          type: 'system', subtype: 'queued',
-          text: `Message queued (position ${cs.queue.length}). Will run after current turn.`,
-        }
-        claudeBroadcast(cs, queuedEvent)
-      }
-      return
+    outbox.add(sessionKey, userText, origin)
+    if (!cs.busy) return pumpCliQueue(cs, sessionKey, cwd)
+    if (!quietQueue) {
+      claudeBroadcast(cs, {
+        type: 'system', subtype: 'queued',
+        text: `Message queued (position ${outbox.count(sessionKey) - (cs._cliTurn?.begun === false ? cs._cliTurn.ids.length : 0)}). Will run after current turn.`,
+      })
     }
-    if (cliAuthUnresolved(cs, sessionKey)) return
+  }
+
+  // Start a turn with whatever is waiting. No-op when a turn runs or nothing waits,
+  // or when another server took the session over (the messages stay on disk).
+  function pumpCliQueue(cs, sessionKey, cwd) {
+    if (cs.busy || !outbox.count(sessionKey) || (cs.readOnly && !cs._displacedBy)) return
+    clearTimeout(cs._cliRetryTimer)
+    const turn = { ids: [], proc: null, answered: false, begun: false, savedTimer: null, done: false, since: mono(), lastOutputAt: null, killedAt: null, goneSince: null }
+    cs._cliTurn = turn
     cs.busy = true
     cs.currentProc = null
+    prepareClaudeAuth(cs, { store, home })
+      .then(() => { if (!turn.done) spawnCliTurn(cs, turn, sessionKey, cwd) })
+      .catch((err) => failCliTurn(cs, turn, sessionKey, cwd, err?.message || String(err)))
+  }
 
-    const isFirstTurn = cs.turnCount === 0
-    if (isFirstTurn) gcClaudeSessions().catch(() => {})
+  // The turn no longer owns the tab: whatever its process still does is ignored.
+  function closeCliTurn(cs, turn) {
+    turn.done = true
+    clearTimeout(turn.savedTimer)
+    cs.busy = false
+    cs.currentProc = null
+  }
+
+  function failCliTurn(cs, turn, sessionKey, cwd, reason) {
+    if (turn.done) return
+    closeCliTurn(cs, turn)
+    cs._forceFlushQueue = false
+    if (turn.counted) cs.turnCount--
+    const attempts = (cs._cliFailure?.attempts || 0) + 1
+    cs._cliFailure = { attempts, reason, at: new Date().toISOString() }
+    const wait = RETRY_MS[Math.min(attempts, RETRY_MS.length) - 1]
+    const waiting = outbox.count(sessionKey)
+    console.error(`[claude:turn-failed] ${sessionKey}: attempt ${attempts}: ${reason} — ${waiting} message(s) kept, retry in ${wait}ms`)
+    // On the page: every attempt until the retries turn slow, then no more lines.
+    if (attempts <= RETRY_MS.length) {
+      claudeBroadcast(cs, { type: 'result', subtype: 'error' })
+      claudeBroadcast(cs, { type: 'system', subtype: 'spawn_error', text: `${reason}（第 ${attempts} 次；${waiting} 条消息都还在，${wait / 1000} 秒后自动再试）` })
+    }
+    cs._cliRetryTimer = setTimeout(() => pumpCliQueue(cs, sessionKey, cwd), wait)
+    cs._cliRetryTimer.unref?.()
+  }
+
+  // The turn ran (or was stopped by the user). Then: the next one, if anything waits.
+  function finishCliTurn(cs, turn, sessionKey, cwd, { interrupted, sawResult, code }) {
+    if (turn.done) return
+    closeCliTurn(cs, turn)
+    const forceFlush = cs._forceFlushQueue === true
+    cs._forceFlushQueue = false
+    // Stopped before claude had saved the prompt: a plain Stop means "not this one";
+    // "send now" keeps it, it goes out again together with the new message.
+    if (!turn.begun && !forceFlush && !cs.readOnly) outbox.remove(sessionKey, turn.ids)
+
+    // The CLI usually emitted the result itself (also when interrupted).
+    if (!sawResult) claudeBroadcast(cs, { type: 'result', subtype: interrupted ? 'error_during_execution' : 'success' })
+    if (code && !interrupted) claudeBroadcast(cs, { type: 'system', subtype: 'stderr', text: `claude exited with code ${code}` })
+
+    // Left by an SDK turn that fell back to this driver.
+    for (const text of (cs.queue || []).splice(0)) outbox.add(sessionKey, text, messageOrigin(text))
+    // Typed on the page while busy: the page stores them on the tab and leaves delivery to the driver.
+    const [projectId, , tabId] = sessionKey.split(':')
+    const typed = store.getTab?.(projectId, tabId)?.pendingQueue
+    if (Array.isArray(typed) && typed.length) {
+      for (const text of typed) { outbox.add(sessionKey, text, 'owner'); broadcastUserEcho(cs, text) }
+      store.updateTabMetadata(projectId, tabId, { pendingQueue: [] })
+      claudeBroadcast(cs, { type: 'system', subtype: 'queue-drained', text: `Delivering ${typed.length} queued message${typed.length !== 1 ? 's' : ''}…` })
+    }
+
+    const waiting = outbox.count(sessionKey)
+    // default true — matches user expectation: interrupt clears the run, queued msgs fire next.
+    if (!waiting || (interrupted && !forceFlush && store.getSetting('auto_flush_queue_on_interrupt') === '0')) return
+    console.log(`[claude:queue] sessionKey=${sessionKey} ${waiting} queued message(s) for the next turn (interrupted=${interrupted}, force=${forceFlush})`)
+    if (interrupted && !forceFlush) claudeBroadcast(cs, { type: 'system', subtype: 'info', text: `Resuming with ${waiting} queued message${waiting !== 1 ? 's' : ''}…` })
+    pumpCliQueue(cs, sessionKey, cwd)
+  }
+
+  function newCliSession(cs, sessionKey) {
+    cs.claudeSessionId = randomUUID()
+    cs.turnCount = 0
+    cs.explicitSessionId = false
+    const [projectId, , tabId] = sessionKey.split(':')
+    store.updateTabMetadata?.(projectId, tabId, { claudeSessionId: cs.claudeSessionId })
+  }
+
+  function spawnCliTurn(cs, turn, sessionKey, cwd) {
+    // Read now, not when the turn was opened: includes what arrived during the login lookup.
+    const batch = outbox.nextBatch(sessionKey)
+    turn.ids = batch.ids
+
+    if (cs.turnCount === 0) gcClaudeSessions().catch(() => {})
     // ── Three-layer session fallback ─────────────────────────────────────────
     // Layer 1: has history or was resumed before → --resume <sid>
     // Layer 2: first-turn with explicit stored sessionId → also --resume <sid>
-    //          (fallback: if "No conversation found" → retry with --continue)
-    // Layer 3: truly new session → --session-id <new-uuid>
-    //
-    // Previously: isFirstTurn → always --session-id which opened a NEW claude session.
-    // This broke reconnect-after-sleep: cs was rebuilt (server restart or first-WS-msg
-    // before history-fetch primed the seed), turnCount reset to 0, and we opened a brand
-    // new conversation instead of resuming the stored one.
-    const sessionFallback = store.getSetting('claude_session_fallback') || 'continue'
-    const useResumeOnFirstTurn = !isFirstTurn || (cs.explicitSessionId && !cs.skipAutoResume)
-    let sessionArg
-    if (useResumeOnFirstTurn) {
-      sessionArg = `--resume=${cs.claudeSessionId}`
-    } else {
-      sessionArg = `--session-id=${cs.claudeSessionId}`
-    }
+    //          ("No conversation found" → next attempt runs with --continue,
+    //          which picks the most recent jsonl in cwd)
+    // Layer 3: truly new session, or --continue found nothing → --session-id <new-uuid>
+    const continueRun = cs._cliContinueNext === true
+    cs._cliContinueNext = false
+    const resume = cs.turnCount > 0 || (cs.explicitSessionId && !cs.skipAutoResume)
+    const sessionArg = continueRun ? '--continue' : `--${resume ? 'resume' : 'session-id'}=${cs.claudeSessionId}`
     cs.turnCount++
+    turn.counted = true
 
     const claudeModel = cs.claudeModelOverride || store.getSetting('claude_model') || ''
     const claudeEffort = cs.claudeEffortOverride || store.getSetting('claude_effort') || ''
     const cacheTtl = store.getSetting('claude_cache_ttl') || ''
     const globalPerm = store.getSetting('global_permission') || 'full-auto'
-    const tabLabel = cs.tabLabel || ''
 
-    const launchArgs = [
-      '--print',
-      '--output-format=stream-json',
-      '--verbose',
-      '--include-partial-messages',
-    ]
-
+    const launchArgs = ['--print', '--output-format=stream-json', '--verbose', '--include-partial-messages']
     if (globalPerm === 'auto-edits') {
       launchArgs.push('--permission-mode', 'acceptEdits')
     } else if (globalPerm === 'ask') {
@@ -1010,48 +925,50 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       // full-auto (default)
       launchArgs.push('--dangerously-skip-permissions')
     }
-
     if (claudeModel) launchArgs.push('--model', claudeModel)
     if (claudeEffort) launchArgs.push('--effort', claudeEffort)
     if (cacheTtl === '1h') launchArgs.push('--betas', 'extended-cache-ttl-2025-04-11')
-    if (tabLabel) launchArgs.push('--name', tabLabel)
+    if (cs.tabLabel) launchArgs.push('--name', cs.tabLabel)
     // 需求8: persona injection (CLI flag). Re-applied every turn so the persona
     // survives resume/reconnect. Empty prompt = no flag (no-op).
     if (cs.personaPrompt) launchArgs.push('--append-system-prompt', cs.personaPrompt)
-
     launchArgs.push(sessionArg)
-    launchArgs.push('--')
-    launchArgs.push(userText)
-    const escapedArgs = launchArgs.map((a) => sq(a))
-    const launchCmd = `exec ${claudeCliBin()} ${escapedArgs.join(' ')}`
+    // The prompt goes in on fd 4, moved to stdin for claude alone. Not argv: one
+    // argument over 128 KB makes spawn throw E2BIG. Not fd 0: the login shell's
+    // profile could read from it first. (fd 3 is the login token.)
+    const launchCmd = `exec ${claudeCliBin()} ${launchArgs.map(sq).join(' ')} <&4 4<&-`
 
     const launch = buildClaudeCliLaunch(cs, launchCmd)
-    const _spawnEnv = launch.env
-    console.log(`[claude:spawn] sessionKey=${sessionKey} turn=${cs.turnCount} len=${userText.length} cfgDir=${cs.claudeConfigDir || '(default)'} env.CLAUDE_CONFIG_DIR=${_spawnEnv.CLAUDE_CONFIG_DIR || '(unset)'} persona=${cs.persona || '(none)'} personaPromptLen=${(cs.personaPrompt || '').length} cmd=${launchCmd.slice(0, 200)}`)
+    console.log(`[claude:spawn] sessionKey=${sessionKey} turn=${cs.turnCount} messages=${batch.ids.length} len=${batch.text.length} cfgDir=${cs.claudeConfigDir || '(default)'} env.CLAUDE_CONFIG_DIR=${launch.env.CLAUDE_CONFIG_DIR || '(unset)'} persona=${cs.persona || '(none)'} personaPromptLen=${(cs.personaPrompt || '').length} cmd=${launchCmd.slice(0, 200)}`)
     // spawnInDir: the turn's cwd is usually on the shared /jfs home; the chdir
     // must happen in the child, not inside uv_spawn on this event loop.
+    // detached: its own process group, so a leftover of the previous turn cannot take it down.
     const proc = spawnInDir('bash', launch.args, {
       cwd,
-      env: _spawnEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: launch.env,
+      stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'pipe'],
       detached: true,
     })
-    logClaudeAuth('[claude:auth]', sessionKey, launch.auth)
-    recordTabAuthMode(store, sessionKey, launch.auth)
-    trackClaudeMainProcess(sessionKey, proc)
-    proc._nanocodeInterrupted = false
+    turn.proc = proc
     cs.currentProc = proc
+    proc._nanocodeInterrupted = false
 
     let lineBuffer = ''
-    let _sessionConflict = false
-    // Detect "No conversation found" so we can fallback to --continue
-    let _noConversationFound = false
-    // Track whether any JSON events came through (if not + exit non-0, likely a resume failure)
-    let _sawAnyEvent = false
-    // Track whether CLI already emitted a result event via stdout (to avoid double-broadcast)
-    let _sawResultFromStdout = false
+    let sessionConflict = false
+    let noConversation = false
+    let sawResult = false
+    let lastStderr = ''
+    const begun = () => {
+      if (turn.begun || turn.done) return
+      turn.begun = true
+      outbox.remove(sessionKey, turn.ids)
+    }
+
+    proc.on('error', (err) => failCliTurn(cs, turn, sessionKey, cwd, err.message))
 
     proc.stdout.on('data', (chunk) => {
+      if (turn.done) return
+      turn.lastOutputAt = mono()
       lineBuffer += chunk.toString('utf8')
       const lines = lineBuffer.split('\n')
       lineBuffer = lines.pop()
@@ -1060,143 +977,186 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         if (!trimmed) continue
         let event
         try { event = JSON.parse(trimmed) } catch { continue }
-        _sawAnyEvent = true
-        if (event?.type === 'result') _sawResultFromStdout = true
+        // Hooks and init come before claude looks at the prompt, and an error
+        // result can come without a turn: neither is an answer.
+        const isInit = event?.type === 'system' && event.subtype === 'init'
+        if (!turn.answered && event?.type !== 'system' && !(event?.type === 'result' && event.is_error)) {
+          turn.answered = true
+          cs._cliFailure = null
+          cs._conflictRetries = 0
+          turn.savedTimer = setTimeout(() => { if (!proc._nanocodeInterrupted) begun() }, SAVED_MS)
+        }
+        if (continueRun && isInit && event.session_id && event.session_id !== cs.claudeSessionId) {
+          console.log(`[claude:continue-fallback] ${sessionKey}: updated sessionId ${cs.claudeSessionId} -> ${event.session_id}`)
+          cs.claudeSessionId = event.session_id
+          const [projectId, , tabId] = sessionKey.split(':')
+          store.updateTabMetadata?.(projectId, tabId, { claudeSessionId: event.session_id })
+        }
+        if (event?.type === 'result') { sawResult = true; if (turn.answered) begun() }
         claudeBroadcast(cs, event)
       }
     })
 
     proc.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8').trim()
-      if (!text) return
-      if (!_sessionConflict && text.includes('is already in use')) {
-        _sessionConflict = true
+      if (!text || turn.done) return
+      turn.lastOutputAt = mono()
+      lastStderr = text.slice(-300)
+      if (!sessionConflict && text.includes('is already in use')) {
+        sessionConflict = true
         console.warn(`[claude:session-conflict] ${sessionKey}: session still locked, will retry`)
         return
       }
-      // Detect resume failure: "No conversation found" means --resume <sid> failed because
-      // the claude session doesn't exist (purged or never written). We will retry with
-      // --continue (or new session if fallback=strict).
-      if (!_noConversationFound && (
-        text.includes('No conversation found') ||
-        text.includes('no conversation') ||
-        text.includes('Session not found') ||
-        text.includes('session not found')
-      )) {
-        _noConversationFound = true
+      // Detect resume failure: the claude session doesn't exist (purged or never written).
+      if (!noConversation && /no conversation|no session|session not found/i.test(text)) {
+        noConversation = true
         console.warn(`[claude:resume-miss] ${sessionKey}: session ${cs.claudeSessionId} not found, will fallback`)
         return
       }
       console.warn(`[claude:stderr] ${sessionKey}: ${text.slice(0, 120)}`)
-      const event = { type: 'system', subtype: 'stderr', text }
-      claudeBroadcast(cs, event)
+      claudeBroadcast(cs, { type: 'system', subtype: 'stderr', text })
     })
 
     proc.on('exit', (code, signal) => {
-      cs.busy = false
-      cs.currentProc = null
+      if (turn.done) return
+      const interrupted = signal === 'SIGINT' || proc._nanocodeInterrupted === true
+      if (turn.answered && !signal && !interrupted) begun() // ended by itself: everything is written
+      if (turn.begun || interrupted) return finishCliTurn(cs, turn, sessionKey, cwd, { interrupted, sawResult, code })
 
-      if (_sessionConflict) {
+      if (sessionConflict) {
         const attempt = (cs._conflictRetries || 0) + 1
-        if (attempt <= 2) {
-          cs._conflictRetries = attempt
-          cs.turnCount--
-          console.warn(`[claude:session-conflict] ${sessionKey}: retry #${attempt} in 1s`)
-          setTimeout(() => {
-            runClaudeCliTurn(cs, userText, sessionKey, cwd)
-          }, 1000)
-          return
+        cs._conflictRetries = attempt
+        if (attempt > 2) {
+          console.warn(`[claude:session-conflict] ${sessionKey}: exhausted retries, abandoning locked session ${cs.claudeSessionId}`)
+          cs._conflictRetries = 0
+          turn.counted = false
+          newCliSession(cs, sessionKey)
         }
-        cs._conflictRetries = 0
-        const newSessionId = randomUUID()
-        console.warn(`[claude:session-conflict] ${sessionKey}: exhausted retries, abandoning locked session ${cs.claudeSessionId} -> new ${newSessionId}`)
-        cs.claudeSessionId = newSessionId
-        cs.turnCount = 0
-        if (store.updateTabMetadata) {
-          const [projectId, , tabId] = sessionKey.split(':')
-          store.updateTabMetadata(projectId, tabId, { claudeSessionId: newSessionId })
-        }
+        return failCliTurn(cs, turn, sessionKey, cwd, `session is already in use (attempt ${attempt})`)
       }
 
-      // ── Continue-fallback: --resume failed with "No conversation found" ──────
-      // Layer 2: retry with --continue (picks up the most recent jsonl in cwd).
-      // Layer 3: if sessionFallback=strict, skip --continue and open a new session.
-      if (_noConversationFound && !_sawAnyEvent && code !== 0) {
+      if (noConversation && code !== 0) {
+        closeCliTurn(cs, turn)
         cs.turnCount--  // undo the increment so retry uses the same turn slot
         cs.explicitSessionId = false  // clear so next retry doesn't loop
-        if (sessionFallback !== 'strict') {
-          console.warn(`[claude:continue-fallback] ${sessionKey}: --resume missed, retrying with --continue`)
-          claudeBroadcast(cs, {
-            type: 'system', subtype: 'continue_fallback',
-            text: `[Session not found — falling back to --continue to pick up most recent context]`,
-          })
-          setImmediate(() => _runClaudeCliContinueFallback(cs, userText, sessionKey, cwd))
+        let text
+        if (continueRun) {
+          newCliSession(cs, sessionKey)
+          text = '[--continue also failed — starting fresh new session]'
+        } else if (store.getSetting('claude_session_fallback') === 'strict') {
+          newCliSession(cs, sessionKey)
+          text = '[Session not found — starting new session (fallback=strict)]'
         } else {
-          console.warn(`[claude:continue-fallback] ${sessionKey}: --resume missed, fallback=strict → new session`)
-          const newSessionId = randomUUID()
-          cs.claudeSessionId = newSessionId
-          cs.turnCount = 0
-          if (store.updateTabMetadata) {
-            const [projectId, , tabId] = sessionKey.split(':')
-            store.updateTabMetadata(projectId, tabId, { claudeSessionId: newSessionId })
-          }
-          claudeBroadcast(cs, {
-            type: 'system', subtype: 'continue_fallback',
-            text: `[Session not found — starting new session (fallback=strict)]`,
-          })
-          setImmediate(() => dispatchClaudeTurn(cs, userText, sessionKey, cwd))
+          cs._cliContinueNext = true
+          text = '[Session not found — falling back to --continue to pick up most recent context]'
         }
-        return
+        console.warn(`[claude:continue-fallback] ${sessionKey}: ${text}`)
+        claudeBroadcast(cs, { type: 'system', subtype: 'continue_fallback', text })
+        return pumpCliQueue(cs, sessionKey, cwd)
       }
 
-      const wasInterrupted = signal === 'SIGINT' || proc._nanocodeInterrupted === true
-      // CLI already emitted result/error_during_execution via stdout when interrupted.
-      // Only broadcast a result here if CLI did NOT emit one (e.g. clean success exit).
-      if (!_sawResultFromStdout) {
-        const doneEvent = { type: 'result', subtype: wasInterrupted ? 'error_during_execution' : 'success' }
-        claudeBroadcast(cs, doneEvent)
-      }
-      if (code !== 0 && code != null && !wasInterrupted) {
-        const event = { type: 'system', subtype: 'stderr', text: `claude exited with code ${code}` }
-        claudeBroadcast(cs, event)
-      }
-
-      if (!Array.isArray(cs.queue)) cs.queue = []
-      // On interrupt: auto-flush queued messages as a new turn unless setting disabled.
-      // default true — matches user expectation: interrupt clears the run, queued msgs fire next.
-      const autoFlushOnInterrupt = store.getSetting('auto_flush_queue_on_interrupt') !== '0'
-      const forceFlush = cs._forceFlushQueue === true
-      cs._forceFlushQueue = false
-      if (cs.queue.length > 0) {
-        if (forceFlush || !wasInterrupted || autoFlushOnInterrupt) {
-          const allQueued = cs.queue.splice(0)
-          const combinedText = allQueued.join('\n\n')
-          console.log(`[claude:queue] sessionKey=${sessionKey} flushing ${allQueued.length} queued message(s) as one turn (interrupted=${wasInterrupted}, force=${forceFlush})`)
-          if (wasInterrupted && !forceFlush) {
-            claudeBroadcast(cs, { type: 'system', subtype: 'info', text: `Resuming with ${allQueued.length} queued message${allQueued.length !== 1 ? 's' : ''}…` })
-          }
-          setImmediate(() => dispatchClaudeTurn(cs, combinedText, sessionKey, cwd))
-        }
-      }
+      failCliTurn(cs, turn, sessionKey, cwd, `claude exited before starting (${signal || `code ${code}`})${lastStderr ? `: ${lastStderr}` : ''}`)
     })
 
-    proc.on('error', (err) => {
-      cs.busy = false
-      cs.currentProc = null
-      const doneEvent = { type: 'result', subtype: 'error' }
-      claudeBroadcast(cs, doneEvent)
-      const event = { type: 'system', subtype: 'spawn_error', text: err.message }
-      claudeBroadcast(cs, event)
-      if (cs.queue.length > 0) {
-        const allQueued = cs.queue.splice(0)
-        const combinedText = allQueued.join('\n\n')
-        console.log(`[claude:queue] sessionKey=${sessionKey} flushing ${allQueued.length} queued message(s) after spawn error`)
-        setImmediate(() => dispatchClaudeTurn(cs, combinedText, sessionKey, cwd))
-      }
-    })
+    // A process that dies early closes its end; its exit is what gets reported.
+    proc.stdio[4]?.on('error', () => {})
+    proc.stdio[4]?.end(batch.text)
+
+    logClaudeAuth('[claude:auth]', sessionKey, launch.auth)
+    trackClaudeMainProcess(sessionKey, proc)
+    // Bookkeeping for ops; the turn is running, a failed write must not undo it.
+    try { recordTabAuthMode(store, sessionKey, launch.auth) } catch (err) { console.error(`[claude:auth] ${sessionKey}: tab metadata not written: ${err?.message || err}`) }
   }
 
-  dispatchClaudeTurn = (cs, userText, sessionKey, cwd) => {
+  // The watchdog: "busy" must mean a process is working. Every second, each busy
+  // CLI tab whose process is gone (or was killed and will not go) for the limit
+  // is freed; a turn that never began is sent again.
+  function checkCliTurns() {
+    for (const [sessionKey, cs] of claudeSessions) {
+      const turn = cs._cliTurn && !cs._cliTurn.done ? cs._cliTurn : null
+      if (cs.busy && (turn || cs.claudeDriver === 'cli')) {
+        const now = mono()
+        const proc = turn?.proc
+        const gone = proc ? processGone(proc.pid) : true
+        cs._goneSince = gone ? cs._goneSince ?? now : null
+        const goneMs = gone ? now - cs._goneSince : 0
+        const killedMs = turn?.killedAt != null ? now - turn.killedAt : 0
+        if (goneMs >= (proc ? GONE_MS : NO_PROC_MS) || killedMs >= GONE_MS) {
+          cs._goneSince = null
+          const what = `busy with no working process (pid ${proc?.pid || 'none'}, gone ${Math.round(goneMs)}ms${killedMs ? `, killed ${Math.round(killedMs)}ms ago` : ''}, begun=${!!turn?.begun})`
+          console.error(`[claude:watchdog] ${sessionKey}: ${what} — releasing, ${outbox.count(sessionKey)} message(s) waiting`)
+          if (!turn) {
+            closeCliTurn(cs, {})
+            claudeBroadcast(cs, { type: 'result', subtype: 'error_during_execution' })
+            pumpCliQueue(cs, sessionKey, cs.cwd)
+          } else if (turn.begun || proc?._nanocodeInterrupted) {
+            finishCliTurn(cs, turn, sessionKey, cs.cwd, { interrupted: proc._nanocodeInterrupted === true, sawResult: false, code: null })
+          } else {
+            failCliTurn(cs, turn, sessionKey, cs.cwd, what)
+          }
+        }
+      } else {
+        cs._goneSince = null
+      }
+      sendTurnHealth(cs, sessionKey)
+    }
+  }
+  const cliWatchdog = setInterval(() => {
+    checkCliTurns()
+    for (const [sessionKey, cs] of codexSessions) if (cs.busy) codexSdkDriver.check(cs, sessionKey)
+  }, 1000)
+  cliWatchdog.unref()
+
+  // What GET /api/sessions and the page show next to "busy".
+  function turnHealth(cs, sessionKey) {
+    const turn = cs._cliTurn && !cs._cliTurn.done ? cs._cliTurn : null
+    const pid = turn ? turn.proc?.pid ?? null : cs.currentProc?.pid ?? null
+    const inTurn = turn && !turn.begun ? turn.ids.length : 0
+    const age = (ms) => (ms == null ? null : Math.round(ms / 1000))
+    return {
+      pid,
+      // null = this driver has no process of its own to look at (sdk / tmux)
+      procAlive: turn || cs.claudeDriver === 'cli' ? !!pid && !processGone(pid) : null,
+      lastOutputAgeSec: age(turn?.lastOutputAt != null ? mono() - turn.lastOutputAt : null),
+      queued: outbox.count(sessionKey) - inTurn + (cs.queue?.length || 0),
+      oldestQueuedSec: age(outbox.oldestWaitMs(sessionKey, inTurn ? turn.ids : [])),
+      startError: cs._cliFailure ?? null,
+    }
+  }
+
+  function sendTurnHealth(cs, sessionKey) {
+    if (!cs.clients.size) return
+    const health = { busy: !!cs.busy, ...turnHealth(cs, sessionKey) }
+    const shown = health.busy || health.queued > 0 || !!health.startError
+    if (!shown && !cs._healthShown) return // idle: one last message to hide the line, then quiet
+    cs._healthShown = shown
+    const msg = JSON.stringify({ type: 'turn-health', ...health })
+    for (const client of cs.clients) if (client.readyState === 1) try { client.send(msg) } catch {}
+  }
+
+  // Messages left over from before (a restart, a crash): run them once the session is ours.
+  function deliverLeftovers(cs) {
+    if (cs.readOnly || cs.busy || !outbox.count(cs.sessionKey) || getClaudeDriver() !== 'cli') return
+    console.log(`[claude:outbox] ${cs.sessionKey}: ${outbox.count(cs.sessionKey)} message(s) from before, delivering`)
+    cs.claudeDriver = 'cli'
+    pumpCliQueue(cs, cs.sessionKey, cs.cwd)
+  }
+
+  // Server start: tabs with waiting messages come back without a browser.
+  function recoverOutbox() {
+    for (const key of outbox.keys()) {
+      const [projectId, , tabId] = key.split(':')
+      const project = store.getProject(projectId)
+      if (!project || store.getTab(projectId, tabId)?.type !== 'claude') {
+        console.error(`[claude:outbox] ${key}: tab no longer exists, ${outbox.count(key)} message(s) stay on disk`)
+        continue
+      }
+      ensureClaudeSession({ projectId, tabId, project }).catch((err) => console.error(`[claude:outbox] ${key}: cannot reopen: ${err?.message || err}`))
+    }
+  }
+
+  // origin: who the message is from (turn-outbox.js); only the CLI driver orders by it.
+  dispatchClaudeTurn = (cs, userText, sessionKey, cwd, origin = messageOrigin(userText)) => {
     const driver = getClaudeDriver()
     if (driver === 'tmux') {
       if (tmuxDriver.isAvailable()) {
@@ -1226,7 +1186,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     if (cs.claudeDriver === 'sdk') {
       return sdkDriver.runSdkTurn(cs, userText, sessionKey, cwd)
     }
-    return prepareClaudeAuth(cs, { store, home }).then(() => runClaudeCliTurn(cs, userText, sessionKey, cwd))
+    return acceptCliMessage(cs, userText, sessionKey, cwd, origin)
   }
 
   dispatchCodexTurn = (cs, userText, sessionKey, cwd) => (
@@ -1629,6 +1589,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     const created = !cs
     if (!cs) cs = await _getOrCreateClaudeSessionState(projectId, tabId, project)
     await _acquireHostLock(cs)
+    deliverLeftovers(cs)
     console.log(`[claude:ensure] ${sessionKey}: ${created ? "created" : "already live"} session=${cs.claudeSessionId} readOnly=${!!cs.readOnly}`)
     return {
       ok: true,
@@ -1749,6 +1710,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     }
 
     cs.clients.add(ws)
+    deliverLeftovers(cs)
 
     // If we just promoted from read-only to host, tell all clients to clear
     // the read-only banner. (Not pushed to history — ephemeral UI state.)
@@ -1919,7 +1881,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         //   idle → dispatch starts the send-now message itself; do NOT interrupt
         //          (interrupting would kill the user's message).
         const wasBusy = msg._sendNow === true && cs.busy && !!cs.currentProc
-        dispatchClaudeTurn(cs, msg.text, sessionKey, project.cwd)
+        dispatchClaudeTurn(cs, msg.text, sessionKey, project.cwd, 'owner')
         if (wasBusy) {
           try {
             Promise.resolve(_interruptRunningClaudeTurn(cs, { force: true, andFlush: true })).catch((err) => {
@@ -2214,6 +2176,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     if (!cs.busy || !cs.currentProc) {
       if (force && cs.busy) {
         console.warn(`[claude:interrupt] ${sessionKey}: force-unwedge (busy=true, currentProc=null); settling turn locally, process untouched`)
+        if (cs._cliTurn) closeCliTurn(cs, cs._cliTurn)
         cs.busy = false
         cs.currentProc = null
         // The archived p1p5-plugin-host line emitted a plugin agent:stop event
@@ -2229,6 +2192,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
           console.log(`[claude:interrupt] ${sessionKey}: draining ${drained.length} stranded queued message(s) as a fresh turn`)
           setImmediate(() => dispatchClaudeTurn(cs, combinedText, sessionKey, cs.cwd))
         }
+        if (cs.claudeDriver === 'cli') pumpCliQueue(cs, sessionKey, cs.cwd)
         return { ok: true, force: true, unwedged: true, andFlush }
       }
       return { ok: false, reason: 'not busy', andFlush }
@@ -2243,6 +2207,8 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       // force → SIGKILL. In SDK streaming mode this is remapped to a guaranteed
       // turn-unlock that keeps the process (and sub-agents) alive; it does NOT
       // kill the claude process. soft → SIGINT (q.interrupt()).
+      // CLI turn: the watchdog writes a killed process off after GONE_MS, exited or not.
+      if (force && cs._cliTurn && !cs._cliTurn.done) cs._cliTurn.killedAt ??= mono()
       cs.currentProc.kill(force ? 'SIGKILL' : 'SIGINT')
       return { ok: true, force: !!force, andFlush }
     } catch (err) {
@@ -2308,11 +2274,16 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       try { cs.currentProc.kill('SIGKILL') } catch {}
       cs.currentProc = null
     }
+    if (cs._cliTurn) closeCliTurn(cs, cs._cliTurn)
+    clearTimeout(cs._cliRetryTimer)
+    cs._cliFailure = null
+    cs._cliContinueNext = false
+    const unsent = outbox.clear(sessionKey)
 
     if (cs.claudeDriver === 'tmux') {
       const oldSessionId = cs.claudeSessionId
       const newSessionId = randomUUID()
-      const discarded = (cs.queue || []).length
+      const discarded = unsent + (cs.queue || []).length
       cs.busy = false
       cs.queue = []
       cs._conflictRetries = 0
@@ -2346,7 +2317,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       cs._streamingSession = null
     }
 
-    const discarded = (cs.queue || []).length
+    const discarded = unsent + (cs.queue || []).length
     cs.busy = false
     cs.queue = []
     cs._conflictRetries = 0
@@ -2552,7 +2523,9 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
   // keeps the session alive (reload-survives). The tmux bridge is a separate
   // process by design and is unaffected (tmux-routed cs have no _streamingSession).
   function disposeClaudeSessions() {
+    clearInterval(cliWatchdog)
     for (const cs of claudeSessions.values()) {
+      clearTimeout(cs._cliRetryTimer)
       _stopLockWatch(cs)
       try { sdkDriver.teardownStreamingSession(cs) } catch {}
       // Release the session singleton lock on shutdown. Fire-and-forget: the
@@ -2588,5 +2561,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     injectCodexMessage,
     resetCodexThread,
     ensureClaudeSession,
+    recoverOutbox,
+    turnHealth,
   }
 }

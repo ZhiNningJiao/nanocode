@@ -1285,6 +1285,8 @@ export class ClaudeBlockRenderer {
         if (this._thinking !== serverBusy) {
           this._setThinking(serverBusy)
         }
+      } else if (msg.type === 'turn-health') {
+        this._showTurnHealth(msg)
       } else if (msg.type === 'pong') {
         // ignore
       } else if (msg.type === 'exit') {
@@ -2305,6 +2307,26 @@ export class ClaudeBlockRenderer {
       `<span class="cbr-readonly-hint">（只读模式）</span>`
     this.container.insertBefore(banner, this.container.firstChild)
     this._readonlyBannerEl = banner
+  }
+
+  // One line under the conversation: is "busy" real, and what is waiting.
+  _showTurnHealth(h) {
+    const parts = []
+    if (h.busy) {
+      parts.push('在忙')
+      if (h.procAlive != null) parts.push(h.procAlive ? `进程 ${h.pid} 在` : '进程不在了，几秒内自动恢复')
+      if (h.lastOutputAgeSec != null) parts.push(`最后输出 ${h.lastOutputAgeSec} 秒前`)
+    }
+    if (h.queued > 0) parts.push(`排着 ${h.queued} 条` + (h.oldestQueuedSec != null ? `，最老的等了 ${h.oldestQueuedSec} 秒` : ''))
+    if (h.startError) parts.push(`起不来（第 ${h.startError.attempts} 次，会自动再试）：${h.startError.reason}`)
+    if (!this._healthEl) {
+      this._healthEl = document.createElement('div')
+      this._healthEl.className = 'cbr-turn-health'
+      this._scroll.after(this._healthEl)
+    }
+    this._healthEl.hidden = parts.length === 0
+    this._healthEl.classList.toggle('is-bad', !!h.startError || (h.busy && h.procAlive === false))
+    this._healthEl.textContent = parts.join(' · ')
   }
 
   _hideReadOnlyBanner() {

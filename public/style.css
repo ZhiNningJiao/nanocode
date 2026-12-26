@@ -6886,6 +6886,17 @@ body.workspace-active .landing-overlay { display: none; }
 
 /* ── Read-only session banner (hosted by another server) ────────── */
 
+.cbr-turn-health {
+  flex-shrink: 0;
+  padding: 3px 12px;
+  font-size: 12px;
+  color: var(--text-secondary, #888);
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.cbr-turn-health[hidden] { display: none; }
+.cbr-turn-health.is-bad { color: #e5534b; }
+
 .cbr-readonly-banner {
   display: flex;
   align-items: center;

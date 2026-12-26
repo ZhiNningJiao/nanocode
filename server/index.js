@@ -28,7 +28,13 @@ import { createCommandCenterRoutes } from './command-center.js'
 import { createPoolLoginRoutes } from './pool-login-routes.js'
 import { createPromptSkillsRoutes } from './prompt-skills-routes.js'
 import { isSystemModeEnabled } from './system-mode-flag.js'
+import { installLogFile } from './log-file.js'
 import { AUTH_SETTING_KEY, LOGIN_PATH, LOGIN_API_PATH, createTokenAuth, markRemoteEntrySocket } from './token-auth.js'
+
+// Own log file next to the data (data/logs/nanocode-<port>.log; two servers can
+// share one data dir): a host journal may keep only minutes. First, so every
+// later line is in it.
+installLogFile({ dir: path.resolve('data/logs'), name: `nanocode-${process.env.PORT || 9475}` })
 
 // ── P0: Process-level exception guards ───────────────────────────────────────
 // TTS failures (fetch timeout, connection refused, bad response, stream errors)
@@ -183,6 +189,7 @@ const {
   handleTabsWs,
   setAgentHealthMonitor,
   handleRemoteSshWs,
+  sessionController,
 } = createTerminalRoutes(store, { port: PORT })
 
 // ─── Token auth gate ───────────────────────────────────────────
@@ -1101,6 +1108,9 @@ app.use((err, req, res, _next) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Nanocode running on http://${HOST}:${PORT}`)
+  // Messages a previous run accepted but never got into a turn.
+  sessionController.recoverOutbox()
+
 })
 
 if (REMOTE_PORT) {

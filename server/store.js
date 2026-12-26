@@ -15,6 +15,7 @@
  *     long-lived cache.
  */
 
+import path from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, openSync, closeSync, unlinkSync } from 'fs'
 import { randomUUID } from 'crypto'
 
@@ -535,6 +536,8 @@ export function createStore(filePath = ':memory:') {
     listTabs, createTab, removeTab, renameTab, hasTab, getTab, updateTabMetadata,
     registerCloseHook,
     close,
+    // Where sibling per-server state lives (terminal/turn-outbox.js); null when in memory.
+    dataDir: inMemory ? null : path.dirname(path.resolve(filePath)),
   }
 }
 

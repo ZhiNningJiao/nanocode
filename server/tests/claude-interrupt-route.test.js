@@ -124,7 +124,7 @@ describe('claude interrupt route', () => {
     writeFileSync(
       fakeClaudePath,
       `#!/usr/bin/env bash
-msg="\${@: -1}"
+msg="$(cat)" # the prompt comes on stdin
 echo '{"type":"system","subtype":"init","tools":[],"session_id":"fake-session"}'
 if [[ "$msg" == *"SECOND_PAYLOAD"* ]]; then
   sleep 0.1
