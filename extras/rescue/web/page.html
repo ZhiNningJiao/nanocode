@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>救秘书</title>
+<style nonce="__NONCE__">
+:root { --bg:#f3f4f1; --card:#fff; --ink:#1c211d; --dim:#626a63; --line:#d9ddd6; --ok:#1c7a46; --bad:#b3261e; --wait:#94600a; --main:#1c5d8c; --mainink:#fff; --shade:rgba(20,25,22,.5) }
+@media (prefers-color-scheme: dark) { :root { --bg:#141714; --card:#1f2420; --ink:#eef1ec; --dim:#a2aba3; --line:#363d37; --ok:#5fcf8f; --bad:#ff8a80; --wait:#f0b45a; --main:#8cc4ee; --mainink:#0d1b26; --shade:rgba(0,0,0,.65) } }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; background:var(--bg); color:var(--ink); font:18px/1.5 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif; -webkit-text-size-adjust:100% }
+main { max-width:560px; margin:0 auto; padding:max(16px,env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)) }
+.card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px }
+h1 { font-size:27px; line-height:1.3; margin:0 0 4px }
+h2 { font-size:20px; margin:0 0 8px }
+p { margin:0 }
+.dim { color:var(--dim); font-size:16px }
+.ok { color:var(--ok) } .bad { color:var(--bad) } .wait { color:var(--wait) }
+.row { display:flex; justify-content:space-between; gap:12px; padding:9px 0; border-top:1px solid var(--line) }
+.row:first-of-type { margin-top:12px }
+.row b { font-weight:600; text-align:right }
+.advice { font-weight:600; font-size:19px }
+button { width:100%; min-height:60px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); font:inherit; font-weight:600; font-size:21px; margin-bottom:10px; padding:10px 14px }
+button.main { background:var(--main); color:var(--mainink); border-color:transparent }
+button:disabled { opacity:.45 }
+button:focus-visible, input:focus-visible { outline:3px solid var(--main); outline-offset:2px }
+input { width:100%; height:60px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:26px; letter-spacing:.12em; text-align:center; margin:12px 0 }
+ol { list-style:none; margin:8px 0 0; padding:0 }
+li { display:flex; gap:10px; padding:5px 0 }
+li time { color:var(--dim); font-variant-numeric:tabular-nums; font-size:16px; flex:none; padding-top:1px }
+.final { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); font-weight:600 }
+#sheet { position:fixed; inset:0; background:var(--shade); display:flex; align-items:flex-end; justify-content:center }
+#sheet .card { width:100%; max-width:560px; margin:0; border-radius:18px 18px 0 0; padding:22px 16px calc(14px + env(safe-area-inset-bottom)) }
+#sheet p { margin:0 0 18px }
+a { color:var(--main) }
+#net { background:var(--bad); color:var(--card); padding:12px 16px; border-radius:12px; margin-bottom:14px; font-weight:600 }
+</style>
+</head>
+<body>
+<main>
+  <div id="net" role="alert" hidden>__NET__</div>
+
+  <form id="login" class="card" hidden>
+    <h1>救秘书</h1>
+    <p class="dim">输会话页那串数字</p>
+    <input id="token" type="password" inputmode="numeric" autocomplete="current-password" aria-label="口令">
+    <button class="main">进去</button>
+    <p id="loginMsg" class="bad" role="alert"></p>
+  </form>
+
+  <div id="app" hidden>
+    <section class="card" aria-live="polite">
+      <h1 id="secText">正在看…</h1>
+      <p id="spoke" class="dim"></p>
+      <div class="row"><span>会话服务</span><b id="svc">…</b></div>
+      <div class="row"><span>飞书桥</span><b id="bridge">…</b></div>
+      <div class="row"><span>__DISK__</span><b id="disk">…</b></div>
+    </section>
+    <p id="advice" class="card advice" hidden></p>
+    <section id="job" class="card" aria-live="polite" hidden>
+      <h2 id="jobTitle"></h2>
+      <ol id="steps"></ol>
+      <p id="final" class="final" hidden></p>
+      <p id="next"></p>
+    </section>
+    <div id="buttons">
+      <button data-a="revive" class="main">救秘书</button>
+      <button data-a="switch">换一个秘书</button>
+      <button data-a="restart-nanocode">重启会话服务</button>
+      <button data-a="restart-bridge">重启飞书桥</button>
+    </div>
+    <p id="msg" class="bad" role="alert"></p>
+    <p class="dim"><a href="/">打开会话页</a></p>
+  </div>
+</main>
+
+<div id="sheet" role="dialog" aria-modal="true" aria-labelledby="askTitle" hidden>
+  <div class="card">
+    <h1 id="askTitle"></h1>
+    <p id="askText"></p>
+    <button id="yes" class="main"></button>
+    <button id="no">算了</button>
+  </div>
+</div>
+
+<script nonce="__NONCE__">
+const $ = (id) => document.getElementById(id)
+const ASK = {
+  'revive': ['救秘书？', '先在原地叫醒它，叫不醒就自动换一个。一般三分钟内有结果。它要是正干着活，不会打断。'],
+  'switch': ['换一个秘书？', '当值的换成另一个秘书，从交接文档接着干。现在这位手上的活会停。'],
+  'restart-nanocode': ['重启会话服务？', '秘书正在做的这一步会断，重启完自动把它叫回来。大约三到五分钟。'],
+  'restart-bridge': ['重启飞书桥？', '飞书会断一小会儿，秘书不受影响。快的几十秒，慢的七八分钟。'],
+}
+let pending = null, timer = 0
+
+async function call(path, body) {
+  const r = await fetch('/rescue/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' })
+  const data = await r.json().catch(() => ({ error: '回话看不懂' }))
+  return { code: r.status, data }
+}
+const hm = (t) => new Date(t * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+function ago(sec) {
+  if (sec < 60) return '不到一分钟前'
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前'
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时 ' + Math.floor(sec % 3600 / 60) + ' 分钟前'
+  return Math.floor(sec / 86400) + ' 天前'
+}
+function show(id, state, text) { $(id).textContent = text; $(id).className = { ok: 'ok', bad: 'bad', wait: 'wait' }[state] || '' }
+
+function draw({ now, status, job }) {
+  if (status) {
+    const s = status.secretary
+    show('secText', { working: 'ok', idle: 'ok', stuck: 'bad' }[s.state] || 'wait', '秘书' + s.text)
+    $('spoke').textContent = (s.seat ? '当值 ' + s.seat + '，' : '') + (s.spoke ? '最后一次说话 ' + ago(now - s.spoke) : '查不到最后一次说话')
+    show('svc', status.service.state, status.service.text)
+    for (const id of ['bridge', 'disk']) {      // 没配的那行不显示
+      $(id).parentElement.hidden = !status[id]
+      if (status[id]) show(id, status[id].state, status[id].text)
+    }
+    document.querySelector('[data-a=restart-bridge]').hidden = !status.bridge
+    $('advice').textContent = status.advice
+  } else {
+    show('secText', '', '正在看…'); $('spoke').textContent = ''
+    for (const id of ['svc', 'bridge', 'disk']) show(id, '', '…')
+  }
+  const running = job?.state === 'running'
+  $('advice').hidden = !status || running
+  const recent = job && (running || now - job.ended < 1800)
+  $('job').hidden = !recent
+  if (recent) {
+    $('jobTitle').textContent = running ? '正在' + job.title + '（' + Math.floor((now - job.started) / 60) + ' 分 ' + (now - job.started) % 60 + ' 秒）' : job.title + '，' + hm(job.ended)
+    $('steps').replaceChildren(...job.steps.map((s) => {
+      const li = document.createElement('li'), t = document.createElement('time'), x = document.createElement('span')
+      t.textContent = hm(s.t); x.textContent = s.text; li.append(t, x); return li
+    }))
+    $('final').hidden = running
+    $('final').textContent = job.final; $('final').className = 'final ' + (job.state === 'ok' ? 'ok' : 'bad')
+    $('next').textContent = running ? '' : '下一步：' + job.next
+  }
+  for (const b of $('buttons').children) b.disabled = running
+  return running
+}
+
+async function tick() {
+  clearTimeout(timer)
+  let wait = 5000
+  try {
+    const { code, data } = await call('state')
+    $('net').hidden = true
+    $('login').hidden = code !== 401; $('app').hidden = code === 401
+    if (code === 401) { $('token').focus(); return }
+    if (code === 200) wait = draw(data) ? 2000 : data.status ? 5000 : 1500
+  } catch { $('net').hidden = false; $('app').hidden = true }     // 断了就别留着旧状态，免得以为秘书还好好的
+  timer = setTimeout(tick, wait)
+}
+
+$('login').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  $('loginMsg').textContent = ''
+  try {
+    const { code, data } = await call('login', { token: $('token').value })
+    $('token').value = ''
+    if (code === 200) tick(); else $('loginMsg').textContent = data.error
+  } catch { $('net').hidden = false }
+})
+$('buttons').addEventListener('click', (e) => {
+  const a = e.target.dataset.a
+  if (!a) return
+  pending = a; $('msg').textContent = ''
+  $('askTitle').textContent = ASK[a][0]; $('askText').textContent = ASK[a][1]; $('yes').textContent = '确定，' + e.target.textContent
+  $('sheet').hidden = false; $('no').focus()
+})
+const close = () => { $('sheet').hidden = true; pending = null }
+$('no').addEventListener('click', close)
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
+$('yes').addEventListener('click', async () => {
+  const action = pending
+  close()
+  if (!action) return
+  try {
+    const a = await call('arm', { action })
+    const g = a.code === 200 ? await call('go', { action, nonce: a.data.nonce }) : a
+    if (g.code !== 200) $('msg').textContent = g.data.error
+  } catch { $('msg').textContent = '没连上，刚才那下可能没点成，看看上面有没有在跑' }
+  tick()
+})
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() })
+tick()
+</script>
+</body>
+</html>

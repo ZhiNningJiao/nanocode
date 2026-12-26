@@ -1,0 +1,28 @@
+{
+  "_1": "Copy this file, fill it in, and pass it to install.sh --config. Keys starting with _ are comments. Every other key and its default is in rescue_conf.py.",
+
+  "nano_port": 9475,
+  "nano_unit": "nanocode.service",
+  "nano_store": "~/nanocode/data/nanocode.json",
+  "nano_project": "",
+  "project_dir": "~",
+
+  "_2": "Seats. auto = may be chosen without asking. owner_only = only when the owner names it. Leave tab empty: setup_seats.py fills it.",
+  "seats": {
+    "A1": { "config_dir": "~/.claude",       "model": "claude-opus-5-6",   "effort": "high", "auto": true, "tab": "" },
+    "A2": { "config_dir": "~/.claude-team2", "model": "claude-opus-5-6",   "effort": "high", "auto": true, "tab": "" },
+    "B1": { "config_dir": "~/.claude-team2", "model": "claude-fable-5-2",  "effort": "high", "owner_only": true, "tab": "" }
+  },
+
+  "handover_doc": "~/HANDOFF.md",
+
+  "_3": "Chat (optional). chat_id = the group, owner_id = the only person whose words count. Leave both empty to use only the web page and the shell.",
+  "lark": "lark-cli",
+  "chat_id": "",
+  "owner_id": "",
+  "words": ["zh", "en"],
+
+  "_4": "Web page (optional; needs nano_store). address = what your phone can reach this machine at.",
+  "web_port": 9480,
+  "address": ""
+}

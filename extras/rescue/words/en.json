@@ -1,0 +1,38 @@
+{
+  "max_len": 40,
+  "filler": "please|pls|now|quickly|quick|hey|ok|just|the|agent|to|again|thanks|thankyou",
+  "seat_suffix": "seat|please",
+  "service": "nanocode|sessionservice|server|service",
+  "commands": [
+    ["takeover", "(?:force|forced)?(?:takeover|takeoverby|takeoverwith|switchto|handoverto|swapto|use)(?:to|with|by)?{seat}"],
+    ["takeover", "{seat}(?:force)?(?:takeover|takesover)"],
+    ["switch", "(?:switch|swap|change|replace)(?:the)?(?:agent|assistant)|(?:newagent|anotheragent|nextagent|someoneelse)"],
+    ["revive", "(?:rescue|revive|wake|wakeup|unstick|unfreeze)(?:the)?(?:agent|assistant|it|him|her|them)?(?:up)?"],
+    ["restart-bridge", "(?:restart|reconnect)(?:the)?(?:chat)?bridge"],
+    ["restart-yes", "(?:confirm|yes)restart(?:{service})?"],
+    ["restart-ask", "(?:restart|reboot)(?:the)?(?:{service})"],
+    ["cancel", "cancel(?:restart)?"],
+    ["status", "status|agentstatus|whoisonduty|whosonduty|onduty"],
+    ["address", "address|url|link|(?:rescue|web)(?:page|address|url)"],
+    ["help", "help|rescuehelp|commands"]
+  ],
+  "near": [
+    "{filler*}(?:force|forced)?(?:takeover|switchto|handoverto)[0-9a-z]{0,8}{filler*}",
+    "(?:sos|rescueme|helpme|restart|reboot)",
+    "{filler*}(?:rescue|revive|wake|wakeup|restart)(?:{seat}|bridge|chat|machine|computer){filler*}"
+  ],
+  "fuzzy": [
+    "(?:hello|hey|hi)*(?:areyouthere|areyoualive|areyoustuck|anyonethere|anybodythere|youthere|stillthere|whatswrong|whatsgoingon|noresponse|noanswer|nothingworks|itsstuck|itisstuck|stuck|dead|frozen)"
+  ],
+  "help": [
+    "Words I understand:",
+    "status: how the agent, the session service and the bridge are doing",
+    "rescue: wake the agent where it is; if that fails, another one takes over",
+    "take over {example}: put this one on duty ({seat_help})",
+    "switch agent: pick any that works",
+    "{bridge}restart bridge",
+    "restart nanocode: restart the session service; asks once more (answer: confirm restart)",
+    "address: the web page your phone can open",
+    "help: this list"
+  ]
+}
