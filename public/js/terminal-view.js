@@ -32,6 +32,7 @@ const TAB_TYPE_LABEL = {
   codex: 'Codex',
   agent: 'Agent',
   opencode: 'OpenCode',
+  gemini: 'Gemini',
 }
 
 let _activeTabType = 'bash'
@@ -778,6 +779,8 @@ function setupChatInput() {
     } else if (isCodexTab) {
       // N43: codex tab — "/" should pass through to codex, not trigger nanocode slash menu
       chatInput.placeholder = 'Send to Codex… (Enter 排队 · Ctrl+Enter 立刻发送)'
+    } else if (tabType === 'gemini') {
+      chatInput.placeholder = '问 Gemini，图可以直接贴进来'
     } else {
       chatInput.placeholder = 'Type a command...'
     }

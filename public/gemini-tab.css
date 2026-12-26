@@ -1,0 +1,95 @@
+/* Gemini tab (public/js/gemini-tab.js). */
+.gem { display: flex; flex-direction: column; position: relative; font-size: 15px; color: var(--text); }
+.gem [hidden] { display: none !important; }
+.gem button { font: inherit; color: inherit; cursor: pointer; }
+.gem-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.gem-row1 { display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.gem-row1 > * { flex-shrink: 0; }
+.gem-btn, .gem-pick { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); padding: 4px 10px; min-height: 30px; white-space: nowrap; font-size: 13px !important; }
+.gem-btn:hover, .gem-pick:hover { border-color: var(--border-active); }
+.gem-btn:disabled { opacity: .55; cursor: default; }
+.gem-pick::after { content: '▾'; margin-left: 6px; color: var(--text-muted); }
+.gem-chat { max-width: min(280px, 60vw); overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.gem-main { background: var(--primary); border-color: var(--primary); color: #fff !important; }
+.gem-used { margin-left: auto; color: var(--text-tertiary); font-size: 12px; }
+.gem-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--warning-bg); border-bottom: 1px solid var(--border); font-size: 14px; }
+.gem-banner span { flex: 1 1 240px; }
+
+.gem-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+.gem-list { max-width: 820px; margin: 0 auto; padding: 16px 16px 24px; display: flex; flex-direction: column; gap: 16px; }
+.gem-hint { color: var(--text-tertiary); font-size: 14px; margin: 0; padding: 8px 0; }
+.gem-mine { align-self: flex-end; max-width: 85%; background: color-mix(in srgb, var(--text) 10%, transparent); border-radius: var(--radius-lg); padding: 8px 14px; }
+.gem-mine p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gem-mine .gem-pics { margin-bottom: 8px; }
+.gem-mine .gem-pics img { max-width: 160px; max-height: 160px; border-radius: var(--radius-md); }
+.gem-answer { min-width: 0; user-select: text; -webkit-user-select: text; }
+.gem-md { line-height: 1.7; overflow-wrap: anywhere; }
+.gem-md > :first-child { margin-top: 0; }
+.gem-md > :last-child { margin-bottom: 0; }
+.gem-md p, .gem-md ul, .gem-md ol { margin: 0 0 .7em; }
+.gem-md ul, .gem-md ol { padding-left: 1.5em; }
+.gem-md h1, .gem-md h2, .gem-md h3, .gem-md h4 { font-size: 1.08em; margin: 1.1em 0 .4em; }
+.gem-md a { color: var(--primary); }
+.gem-md blockquote { margin: 0 0 .7em; padding-left: 12px; border-left: 2px solid var(--border-hover); color: var(--text-secondary); }
+.gem-md code { font-family: var(--font-mono); font-size: .88em; background: var(--bg-secondary); padding: 1px 4px; border-radius: 3px; }
+.gem-md pre { position: relative; background: var(--bg-secondary); border-radius: var(--radius-md); padding: 12px; overflow-x: auto; margin: 0 0 .8em; }
+.gem-md pre code { background: none; padding: 0; }
+.gem-md pre .gem-copy { position: absolute; top: 6px; right: 6px; background: var(--bg-secondary); }
+.gem-table { overflow-x: auto; margin: 0 0 .8em; }
+.gem-md table { border-collapse: collapse; font-size: .94em; }
+.gem-md th, .gem-md td { border-bottom: 1px solid var(--border-hover); padding: 6px 14px 6px 0; text-align: left; }
+.gem-thoughts { margin-bottom: 10px; font-size: 14px; color: var(--text-secondary); }
+.gem-thoughts summary { cursor: pointer; color: var(--text-tertiary); padding: 2px 0; }
+.gem-thoughts > div { padding: 4px 0 4px 14px; border-left: 2px solid var(--border-hover); }
+
+.gem-media { display: flex; flex-wrap: wrap; gap: 12px; }
+.gem-media:not(:empty) { margin-top: 10px; }
+.gem-media figure { margin: 0; max-width: 100%; display: grid; gap: 6px; justify-items: start; }
+.gem-media img, .gem-media video { display: block; max-width: 100%; max-height: min(520px, 60vh); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.gem-media video { width: 640px; }
+.gem-open, .gem-foot a { color: var(--text-secondary); font-size: 13px; }
+.gem-lost { margin: 0; color: var(--text-secondary); font-size: 14px; }
+.gem-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; }
+.gem-copy { border: 0; background: none; padding: 2px 4px; font-size: 12px !important; color: var(--text-tertiary) !important; }
+.gem-copy:hover { color: var(--text) !important; }
+.gem-problem, .gem-note { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-size: 14px; }
+.gem-problem { background: var(--error-bg); border-radius: var(--radius-md); padding: 8px 12px; }
+.gem-note { color: var(--text-tertiary); }
+.gem-dots { display: flex; gap: 5px; padding: 8px 0; }
+.gem-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); animation: gem-dot 1.2s infinite; }
+.gem-dots i:nth-child(2) { animation-delay: .15s; }
+.gem-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes gem-dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .gem-dots i { animation: none; } }
+
+.gem-strip { display: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 12px; border-top: 1px solid var(--border); font-size: 13px; }
+.gem-strip.gem-busy, .gem-strip.gem-has-pics { display: flex; }
+.gem-status { flex: 1; min-width: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.gem-stop { border-color: var(--error); color: var(--error) !important; font-weight: 600; padding-inline: 16px; }
+.gem-pics { display: flex; flex-wrap: wrap; gap: 6px; }
+.gem-strip .gem-pics:not(:empty) { flex: 1 1 100%; }
+.gem-thumb { position: relative; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: none; overflow: hidden; width: 56px; height: 56px; }
+.gem-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gem-thumb span { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; line-height: 17px; border-radius: 50%; background: rgba(0, 0, 0, .6); color: #fff; font-size: 13px; }
+.gem-flash { position: relative; padding: 6px 12px; background: var(--info-bg); font-size: 13px; }
+
+.gem-pop { position: absolute; z-index: 20; width: min(360px, calc(100% - 16px)); max-height: min(440px, 70%); display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--bg-elevated); border: 1px solid var(--border-hover); border-radius: var(--radius-md); box-shadow: 0 8px 28px rgba(0, 0, 0, .18); }
+.gem-pop b { font-size: 12px; font-weight: 600; color: var(--text-tertiary); }
+.gem-pop-body { overflow-y: auto; min-height: 0; overscroll-behavior: contain; touch-action: pan-y; }
+.gem-find { font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text); }
+.gem-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; text-align: left; border: 0; background: none; padding: 8px; border-radius: var(--radius-sm); font-size: 14px !important; }
+.gem-row:hover, .gem-row:focus-visible { background: var(--bg-hover); }
+.gem-row.on { background: var(--primary-subtle); font-weight: 600; }
+.gem-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gem-row small { flex-shrink: 0; color: var(--text-tertiary); font-weight: 400; }
+
+@media (pointer: coarse), (max-width: 480px) {
+  .gem-btn, .gem-pick { min-height: 40px; }
+  .gem-row { padding: 12px 8px; }
+  .gem-list { padding-inline: 12px; }
+  .gem-bar { padding: 4px 8px; }
+  .gem-chat { max-width: 44vw; }
+  .gem-used { font-size: 11px; }
+  .gem-media img, .gem-media video { max-height: 42vh; }
+}
+html[data-skin^="meshy"] .gem-main { color: #000 !important; } /* lime is a light fill, see skins.css */

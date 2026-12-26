@@ -697,6 +697,26 @@ export function createTerminalRoutes(store, opts = {}) {
   })
 
   /**
+   * PATCH /api/projects/:id/tabs/:tabId/gemini
+   * What a gemini tab shows: { cid, model, depth } — the conversation on the web, the model (null = the web page's
+   * own default) and the thinking depth. Only the fields given change.
+   */
+  router.patch('/api/projects/:id/tabs/:tabId/gemini', (req, res) => {
+    const tab = store.getTab(req.params.id, req.params.tabId)
+    if (tab?.type !== 'gemini') return res.status(404).json({ error: 'no such gemini tab' })
+    const next = { ...tab.gemini }
+    for (const [k, form] of [['cid', /^[\w-]{1,80}$/], ['model', /^[^\n]{1,100}$/], ['depth', /^\w{1,20}$/]]) {
+      const v = req.body?.[k]
+      if (v === undefined) continue
+      if (v !== null && !(typeof v === 'string' && form.test(v))) return res.status(400).json({ error: `bad ${k}` })
+      next[k] = v
+    }
+    const updated = store.updateTabMetadata(req.params.id, req.params.tabId, { gemini: next })
+    broadcastTabs(req.params.id)
+    res.json(updated)
+  })
+
+  /**
    * PATCH /api/projects/:id/tabs/:tabId/switch-team
    * Manually move the current conversation to another team NOW (copy transcript
    * + switch CLAUDE_CONFIG_DIR; the tab keeps its model).

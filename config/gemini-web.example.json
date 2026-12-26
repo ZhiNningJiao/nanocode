@@ -1,0 +1,4 @@
+{
+  "_comment": "Copy this to gemini-web.local.json (gitignored) to switch on Gemini tabs. url is the gemini-web service on this same machine; only http://127.0.0.1:<port> is accepted. Without that file the '+' menu shows no Gemini.",
+  "url": "http://127.0.0.1:8971"
+}

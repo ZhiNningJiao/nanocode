@@ -78,6 +78,7 @@ const translations = {
     'settings.tabtypes.meshy': 'Meshy AIGW (Kimi)',
     'settings.tabtypes.fable5': 'Fable 5 (OpenCode AIGW)',
     'settings.tabtypes.tmux': 'Tmux Session',
+    'settings.tabtypes.gemini': 'Gemini (web)',
     // Right panel tabs
     'rightpanel.files': 'Files',
     'rightpanel.compare': 'Compare',
@@ -903,6 +904,7 @@ const translations = {
     'settings.tabtypes.meshy': 'Meshy AIGW (Kimi)',
     'settings.tabtypes.fable5': 'Fable 5 (OpenCode AIGW)',
     'settings.tabtypes.tmux': 'Tmux 会话',
+    'settings.tabtypes.gemini': 'Gemini 网页版',
     // Right panel tabs
     'rightpanel.files': '文件',
     'rightpanel.compare': 'Compare',

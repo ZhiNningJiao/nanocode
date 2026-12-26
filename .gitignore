@@ -42,8 +42,9 @@ config/dispatch.local.json
 # phone input board — real chat id / owner id, never committed
 config/phone-input.local.json
 
-# ChatGPT teams — real paths and proxy, never committed
+# ChatGPT teams / Gemini tabs — real paths, proxy and local service address, never committed
 config/codex-teams.local.json
+config/gemini-web.local.json
 
 # services / agents — real internal hosts, never committed (public-repo hygiene)
 server/services-config.local.json

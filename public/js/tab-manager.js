@@ -28,6 +28,8 @@ function loadClaudeBlock() {
   }
   return _claudeBlockPromise
 }
+let _geminiPromise = null
+const loadGemini = () => (_geminiPromise ??= import('./gemini-tab.js').then((m) => m.GeminiTab).catch((err) => { _geminiPromise = null; throw err }))
 function loadCodexBlock() {
   if (!_codexBlockPromise) {
     _codexBlockPromise = import('./codex-block-renderer.js').then((m) => m.CodexBlockRenderer)
@@ -311,7 +313,7 @@ export class TabManager {
           modelOverride: t.modelOverride || '',
           effortOverride: t.effortOverride || '',
           codexProfile: t.codexProfile || '',
-
+          gemini: t.gemini,
         })
       } else {
         if (local.label !== t.label) local.label = t.label
@@ -329,6 +331,7 @@ export class TabManager {
         local.effortOverride = t.effortOverride || ''
         local.renderMode = t.renderMode || ''
         local.codexProfile = t.codexProfile || ''
+        if (t.type === 'gemini') { local.gemini = t.gemini; local.pane.update?.(t.gemini) }
         if (ran !== [local.codexProfile, local.modelOverride, local.effortOverride].join()) local.teamBar?.refresh()
       }
     }
@@ -493,8 +496,10 @@ export class TabManager {
     // because Input.dispatchTouchEvent lacks iOS's gesture-commitment
     // semantics. Skipping the listener for transient placeholder panes is the
     // real-device root-cause fix.
-    const willSwapToBlock = useClaudeRenderer || useCodexRenderer
-    let pane = new TerminalPane(paneEl, { ...paneOpts, skipTouchScroll: willSwapToBlock })
+    const willSwapToBlock = useClaudeRenderer || useCodexRenderer || type === 'gemini'
+    // A gemini tab has no terminal behind it, not even while its code loads.
+    let pane = type === 'gemini' ? { container: paneEl, sendInputWithEcho() {}, sendRaw() {}, dispose() {} }
+      : new TerminalPane(paneEl, { ...paneOpts, skipTouchScroll: willSwapToBlock })
     this.tabs.push({
       id, label, type, pane, paneEl,
       persona: opts.persona || '',
@@ -504,17 +509,17 @@ export class TabManager {
       modelOverride: opts.modelOverride || '',
       effortOverride: opts.effortOverride || '',
       codexProfile: opts.codexProfile || '',
-
+      gemini: opts.gemini,
     })
 
     if (willSwapToBlock) {
-      const loader = useClaudeRenderer ? loadClaudeBlock() : loadCodexBlock()
+      const loader = type === 'gemini' ? loadGemini() : useClaudeRenderer ? loadClaudeBlock() : loadCodexBlock()
       loader.then((Cls) => {
         const tab = this.tabs.find((t) => t.id === id)
         if (!tab) return
         try { tab.pane.dispose() } catch {}
         paneEl.innerHTML = ''
-        const blockOpts = useClaudeRenderer ? { ...paneOpts, tabType: type } : paneOpts
+        const blockOpts = useClaudeRenderer ? { ...paneOpts, tabType: type } : type === 'gemini' ? { ...paneOpts, tab } : paneOpts
         tab.pane = new Cls(paneEl, blockOpts)
         if (tab.codexProfile.startsWith('team:')) tab.teamBar = mountTeamBar(paneEl, { projectId: this.projectId, tab })
         // If this tab is already the active tab, re-fire onActiveChange so
@@ -869,6 +874,11 @@ export class TabManager {
         this.newTab(opt.type)
       })
       menu.appendChild(item)
+      if (opt.type === 'gemini') { // only where the service is set up (404 = it is not)
+        item.style.display = 'none'
+        fetch('/api/gemini/state').then((r) => { if (r.status !== 404) item.style.display = '' }, () => {})
+      }
+      if (opt.type === 'codex') this._offerCodexTeams(item)
     }
     // "Manage tab types" shortcut — opens settings to the tab types section
     const manageItem = document.createElement('button')
@@ -1352,6 +1362,7 @@ const NEW_TAB_OPTIONS = [
   { type: 'meshy-aigw', label: 'Meshy AIGW', hint: 'Kimi K2.7 Code' },
   { type: 'fable5', label: 'Fable 5', hint: 'OpenCode AIGW' },
   { type: 'tmux', label: 'Tmux Session', hint: 'attach' },
+  { type: 'gemini', label: 'Gemini 网页版', hint: '图 · 视频' },
 ]
 
 
@@ -1365,6 +1376,8 @@ const TYPE_ICON_SVG = {
   'meshy-aigw': `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
   // Fable 5: sparkles icon (Claude Fable 5 via OpenCode AIGW)
   'fable5': `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5z"/><path d="M19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8z"/></svg>`,
+  // Gemini: four-pointed star
+  gemini: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2c.8 5.6 4.4 9.2 10 10-5.6.8-9.2 4.4-10 10-.8-5.6-4.4-9.2-10-10 5.6-.8 9.2-4.4 10-10z"/></svg>`,
   // Tmux: terminal split icon
   tmux: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>`,
 }

@@ -19,7 +19,7 @@ import path from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, openSync, closeSync, unlinkSync } from 'fs'
 import { randomUUID } from 'crypto'
 
-const TAB_TYPES = new Set(['bash', 'claude', 'codex', 'agent', 'opencode', 'meshy-aigw', 'fable5', 'tmux'])
+const TAB_TYPES = new Set(['bash', 'claude', 'codex', 'agent', 'opencode', 'meshy-aigw', 'fable5', 'tmux', 'gemini'])
 
 function emptyData() {
   return {
@@ -330,7 +330,7 @@ export function createStore(filePath = ':memory:') {
       if (!data.tabs[projectId]) return null
       const tab = data.tabs[projectId].find((t) => t.id === tabId)
       if (!tab) return null
-      const allowed = ['claudeSessionId', 'claudeSessionStarted', 'codexThreadId', 'codexProfile', 'pendingQueue', 'tmuxTarget', 'claudeConfigDir', 'claudeSessionCwd', 'persona', 'opencodeSessionId', 'allowTeamFailover', 'modelOverride', 'effortOverride', 'favorite', 'favoriteOrder', 'renderMode', 'authMode', 'authModeDetail', 'authModeAt']
+      const allowed = ['claudeSessionId', 'claudeSessionStarted', 'codexThreadId', 'codexProfile', 'pendingQueue', 'gemini', 'tmuxTarget', 'claudeConfigDir', 'claudeSessionCwd', 'persona', 'opencodeSessionId', 'allowTeamFailover', 'modelOverride', 'effortOverride', 'favorite', 'favoriteOrder', 'renderMode', 'authMode', 'authModeDetail', 'authModeAt']
       let changed = false
       for (const key of allowed) {
         if (Object.prototype.hasOwnProperty.call(patch, key)) {
