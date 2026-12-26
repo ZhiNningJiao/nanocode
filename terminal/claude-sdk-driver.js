@@ -1,8 +1,8 @@
 import { query as defaultQuery } from '@anthropic-ai/claude-agent-sdk'
+import { resolve } from 'node:path'
 import { createPersistentSpawnHook } from './claude-persistent-spawn.js'
 import { resolveClaudeConfigDir, buildClaudeSpawnEnv, prepareClaudeAuth, claudeAuthForSpawn, wrapSpawnForAuth, recordTabAuthMode, logClaudeAuth } from './claude-env.js'
-import { pickFallbackTeam, teamModelDefaults, copyTranscriptToTeam, teamHasHeadroom, isRateLimitError } from './team-failover.js'
-import { loadPersonalConfig } from './personal-config.js'
+import { pickFallbackTeam, moveSessionToTeam, copyTranscriptToTeam, teamHasHeadroom, isRateLimitError } from './team-failover.js'
 
 // One persistent-spawn hook shared across all streaming sessions.
 // createPersistentSpawnHook() registers its process.once('exit') guard at
@@ -407,8 +407,6 @@ export function createClaudeSdkDriver({
     const isFirstTurn = cs.turnCount === 0
     cs.turnCount += 1
 
-    // team-failover: after a fail-over the model/effort is upgraded to the target
-    // team's default (Team1→fable, other→opus; both high) via cs overrides.
     const claudeModel = cs.claudeModelOverride || store.getSetting('claude_model') || ''
     const claudeEffort = cs.claudeEffortOverride || store.getSetting('claude_effort') || ''
     const sessionFallback = store.getSetting('claude_session_fallback') || 'continue'
@@ -613,8 +611,6 @@ export function createClaudeSdkDriver({
   // we'd wrongly `resume` a brand-new session id → claude errors "No conversation
   // found" and the fresh tab can never start. Trust the caller's decision.
   function buildStreamingOptions(cs, cwd, useResume) {
-    // team-failover: after a fail-over the model/effort is upgraded to the target
-    // team's default (Team1→fable, other→opus; both high) via cs overrides.
     const claudeModel = cs.claudeModelOverride || store.getSetting('claude_model') || ''
     const claudeEffort = cs.claudeEffortOverride || store.getSetting('claude_effort') || ''
     const sdkPermissionMode = resolvePermissionMode(store)
@@ -674,6 +670,18 @@ export function createClaudeSdkDriver({
 
   // Create (or rebuild after crash) the streaming session for cs.
   // useResume: caller-supplied resume/create decision (see buildStreamingOptions).
+  // The tab was moved to another team since its last claude process started. That
+  // process holds the OLD account, so it has to go before the next turn. It may
+  // have written more after the switch copied the transcript — copy again.
+  async function leaveOldTeamProcess(cs, cwd) {
+    if (!cs.claudeConfigDir?.trim() || !cs._streamingTeam) return
+    // Same folder in another spelling ("…/.claude/") is the same team: a false
+    // hit here costs a process restart and a copy of a huge transcript every turn.
+    if (resolve(cs._streamingTeam) === resolve(cs.claudeConfigDir.trim())) return
+    teardownStreamingSession(cs)
+    await copyTranscriptToTeam(cs.claudeSessionId, cwd, cs._streamingTeam, cs.claudeConfigDir)
+  }
+
   function ensureStreamingSession(cs, sessionKey, cwd, useResume) {
     if (cs._streamingSession?.isAlive) return cs._streamingSession
 
@@ -718,6 +726,7 @@ export function createClaudeSdkDriver({
     })
 
     cs._streamingSession = ss
+    cs._streamingTeam = resolveClaudeConfigDir({ cs, store, home })
     console.log(`[sdk:streaming] ${sessionKey}: started new streaming session (sessionId=${cs.claudeSessionId})`)
     return ss
   }
@@ -745,21 +754,17 @@ export function createClaudeSdkDriver({
 
     // team-failover switch-back: if we previously failed over to another team and
     // the original team's OAuth windows now have headroom, copy the transcript
-    // back and switch home before this turn (restores the original model too).
+    // back and switch home before this turn.
     if (cs._failedOver && cs._originalConfigDir) {
       try {
         if (await teamHasHeadroom(cs._originalConfigDir)) {
           const back = cs._originalConfigDir
           if (await copyTranscriptToTeam(cs.claudeSessionId, cwd, cs.claudeConfigDir, back)) {
-            const md = teamModelDefaults(back, { home, personalTeams: loadPersonalConfig({ home })?.claude?.teams || [] })
-            cs.claudeConfigDir = back
-            cs.claudeModelOverride = md.model
-            cs.claudeEffortOverride = md.effort
+            const model = moveSessionToTeam(cs, back)
             cs._failedOver = false
             cs._originalConfigDir = null
-            cs.explicitSessionId = true
-            claudeBroadcast(cs, { type: 'system', subtype: 'team_failback', text: `✅ ${back.split('/').pop()} 额度恢复，已切回（${md.model}）` })
-            console.log(`[team-failover] ${sessionKey}: switched back to ${back} (${md.model})`)
+            claudeBroadcast(cs, { type: 'system', subtype: 'team_failback', text: `✅ ${back.split('/').pop()} 额度恢复，已切回（${model}）` })
+            console.log(`[team-failover] ${sessionKey}: switched back to ${back} (${model})`)
           }
         }
       } catch (e) { console.warn(`[team-failover] switch-back check failed: ${e?.message || e}`) }
@@ -793,6 +798,7 @@ export function createClaudeSdkDriver({
       // Resolve the credential after the fail-back above (it may have moved
       // cs to another team) and before any spawn the session may make.
       await prepareClaudeAuth(cs, { store, home })
+      await leaveOldTeamProcess(cs, cwd)
       const ss = ensureStreamingSession(cs, sessionKey, cwd, useResumeOnFirstTurn)
 
       // Set cs.currentProc so interrupt() from routes.js can stop the turn.
@@ -821,24 +827,19 @@ export function createClaudeSdkDriver({
       const text = err?.message || String(err)
 
       // team-failover: opted-in (secretary) sessions that hit a 429 / org monthly
-      // spend limit switch to the other team, copy the transcript there, upgrade
-      // the model to that team's default, and retry the turn on the other org's
-      // quota. Workers never carry the flag (default off) so they just error out.
+      // spend limit switch to the other team, copy the transcript there, and
+      // retry the turn on the other org's quota with the same model. Workers never carry the flag (default off) so they just error out.
       if (!wasInterrupted && cs.allowTeamFailover && !cs._failedOver && isRateLimitError(text)) {
         try {
           const fromDir = resolveClaudeConfigDir({ cs, store, home })
           const toDir = await pickFallbackTeam(fromDir, { home, store })
           if (toDir && await copyTranscriptToTeam(cs.claudeSessionId, cwd, fromDir, toDir)) {
-            const md = teamModelDefaults(toDir, { home, personalTeams: loadPersonalConfig({ home })?.claude?.teams || [] })
+            const model = moveSessionToTeam(cs, toDir)
             cs._originalConfigDir = fromDir
-            cs.claudeConfigDir = toDir
-            cs.claudeModelOverride = md.model
-            cs.claudeEffortOverride = md.effort
             cs._failedOver = true
-            cs.explicitSessionId = true // resume the copied transcript on the new team
             _failoverTriggered = true
-            claudeBroadcast(cs, { type: 'system', subtype: 'team_failover', text: `⚠️ 撞限额，已切到 ${toDir.split('/').pop()} 用 ${md.model} 续会话` })
-            console.warn(`[team-failover] ${sessionKey}: 429/limit → failover ${fromDir} → ${toDir} (${md.model})`)
+            claudeBroadcast(cs, { type: 'system', subtype: 'team_failover', text: `⚠️ 撞限额，已切到 ${toDir.split('/').pop()} 用 ${model} 续会话` })
+            console.warn(`[team-failover] ${sessionKey}: 429/limit → failover ${fromDir} → ${toDir} (${model})`)
           } else {
             console.warn(`[team-failover] ${sessionKey}: rate-limited but no fallback team / copy failed`)
           }

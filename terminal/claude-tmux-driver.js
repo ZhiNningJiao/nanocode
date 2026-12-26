@@ -671,6 +671,10 @@ export function createClaudeTmuxDriver({ store, home, claudeBroadcast, broadcast
           // --resume when these change between turns.
           model: cs.claudeModelOverride || store.getSetting('claude_model') || null,
           effort: cs.claudeEffortOverride || store.getSetting('claude_effort') || null,
+          // A tab moved to another team: the bridge was launched with the old
+          // one. Only the tab's own pick — a changed global default must not
+          // restart every bridge.
+          claudeConfigDir: cs.claudeConfigDir || null,
           // Same live-sync for the permission mode so a Shift+Tab plan-mode
           // toggle (CC parity) reaches long-lived bridges too. Value is the
           // resolved SDK PermissionMode (default/acceptEdits/bypassPermissions/plan).

@@ -286,6 +286,8 @@ const server = createServer((socket) => {
         if ('model' in msg) currentModel = msg.model || null
         if ('effort' in msg) currentEffort = msg.effort || null
         if ('permissionMode' in msg) currentPermissionMode = msg.permissionMode || null
+        // Team switch: the SDK driver replaces the claude process when it sees this changed.
+        if (msg.claudeConfigDir) cs.claudeConfigDir = msg.claudeConfigDir
         handleUserMessage(msg.text.trim())
       } else if (msg.type === 'interrupt') {
         handleInterrupt(msg)

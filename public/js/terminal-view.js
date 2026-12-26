@@ -12,6 +12,7 @@ import { initRightPanel, showRightPanelTab } from './right-panel.js'
 import { t } from './i18n.js'
 import { mountFloatingEl } from './model-picker-mount.js'
 import { claudeBadgeText } from './model-badge.js'
+import { claudeModelPickerList } from './claude-model-list.js'
 
 const mobileQuery = window.matchMedia('(max-width: 768px)')
 const isMobile = () => mobileQuery.matches
@@ -1650,19 +1651,6 @@ function setupChatInput() {
   // Applies only to claude tabs. If the user typed /model <name> directly, we
   // still pass it through to the backend interception for backward compat.
 
-  // Available Claude models for the picker. FALLBACK ONLY — the authoritative
-  // list is the SDK's live supportedModels() served by GET /api/claude/models
-  // (see _fetchClaudeModels). This hardcoded list goes stale (e.g. it knew
-  // Opus 4.8 but not Opus 5), so the picker prefers the live list and only uses
-  // this when the probe fails or the endpoint is unreachable.
-  const _MODEL_PICKER_LIST = [
-    { id: 'claude-fable-5',          label: 'Claude Fable 5',          hint: 'Latest · recommended' },
-    { id: 'claude-opus-4-8',         label: 'Claude Opus 4.8',         hint: 'Powerful · complex tasks' },
-    { id: 'claude-sonnet-4-6',       label: 'Claude Sonnet 4.6',       hint: 'Balanced' },
-    { id: 'claude-haiku-4-5',        label: 'Claude Haiku 4.5',        hint: 'Fast · lightweight' },
-    { id: '',                        label: '(CLI default)',            hint: 'Use whatever claude CLI defaults to' },
-  ]
-
   // Effort list FALLBACK ONLY — the authoritative set is the model's
   // supportedEffortLevels from the live probe (see _claudeEffortPickerList).
   const _EFFORT_PICKER_LIST = [
@@ -1729,9 +1717,8 @@ function setupChatInput() {
   }
 
   // Claude model list source of truth: the SDK's live supportedModels(),
-  // served by GET /api/claude/models. The hardcoded _MODEL_PICKER_LIST above
-  // is a FALLBACK ONLY — it ships stale (e.g. knew Opus 4.8 but not Opus 5), so
-  // the picker prefers the live probe. The SDK values are arbitrary strings
+  // served by GET /api/claude/models. How it becomes the picker's list (and what
+  // is shown when the probe fails) is in claude-model-list.js. The SDK values are arbitrary strings
   // (e.g. `opus[1m]`, `claude-fable-5[1m]`, aliases like `default`/`sonnet`)
   // and are passed through to options.model unchanged — no parsing/rewriting.
   // Cached per-session after the first fetch; refreshed on picker open so a
@@ -1747,21 +1734,6 @@ function setupChatInput() {
       _claudeModelsCache = j
       return j
     } catch { return null }
-  }
-
-  // Build the model picker list. Uses the live cache when available; falls back
-  // to the curated hardcoded list otherwise. Always appends a "(CLI default)"
-  // entry (id='') so the user can clear the override.
-  function _claudeModelPickerList() {
-    if (_claudeModelsCache && !_claudeModelsCache.fallback && _claudeModelsCache.models.length) {
-      const list = _claudeModelsCache.models.map((m) => {
-        const hint = m.description || ''
-        return { id: m.value, label: m.displayName || m.value, hint }
-      })
-      list.push({ id: '', label: '(CLI default)', hint: 'Use the SDK default model (no override)' })
-      return list
-    }
-    return _MODEL_PICKER_LIST.slice()
   }
 
   const _CLAUDE_EFFORT_HINTS = {
@@ -1845,7 +1817,7 @@ function setupChatInput() {
       const grid = document.createElement('div')
       grid.className = 'cbr-model-picker-grid'
 
-      const modelList = _claudeModelPickerList()
+      const modelList = claudeModelPickerList(_claudeModelsCache)
       for (const m of modelList) {
         const btn = document.createElement('button')
         btn.className = 'cbr-model-picker-btn' + (m.id === curModel ? ' cbr-model-picker-active' : '')

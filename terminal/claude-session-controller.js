@@ -10,8 +10,7 @@ import { loadCodexScrollback } from './codex-history.js'
 import { createOpencodeBlockDriver } from './opencode-block-driver.js'
 import { resolveClaudeConfigDir, buildClaudeSpawnEnv, prepareClaudeAuth, claudeAuthForSpawn, bashArgsForAuth, recordTabAuthMode, logClaudeAuth } from './claude-env.js'
 import { resolvePersonaPrompt, framePersonaPrompt } from './personas.js'
-import { copyTranscriptToTeam, teamModelDefaults } from './team-failover.js'
-import { loadPersonalConfig } from './personal-config.js'
+import { copyTranscriptToTeam, moveSessionToTeam } from './team-failover.js'
 import { pathExists, readdirSafe, timedFs } from './bounded-scan.js'
 import { spawnInDir } from './spawn-in-dir.js'
 import { acquireSessionLock, releaseSessionLock, stealSessionLock, getLockHolder, isOwnLock, touchSessionLock, boundLockOp, LOCK_OP_TIMEOUT_MS } from './session-lock.js'
@@ -283,11 +282,10 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
   }
 
   // Manually move the current conversation to another team NOW: copy the
-  // transcript into the target team's projects dir, switch the tab + live cs to
-  // that team's CLAUDE_CONFIG_DIR, and upgrade the model to that team's default
-  // (Team1→fable/high, other→opus/high). The next turn resumes on the target
-  // org's quota. Reuses the failover machinery; also clears any auto-failover
-  // state so the manual choice sticks.
+  // transcript into the target team's projects dir and switch the tab + live cs
+  // to that team's CLAUDE_CONFIG_DIR. Model and effort stay what the tab had
+  // (moveSessionToTeam). The next turn resumes on the target org's quota. Also
+  // clears any auto-failover state so the manual choice sticks.
   async function switchTeam(projectId, tabId, targetConfigDir) {
     const tab = store.getTab ? store.getTab(projectId, tabId) : null
     if (!tab || tab.type !== 'claude') return { ok: false, error: 'not a claude tab' }
@@ -299,18 +297,14 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     const cwd = (cs && cs.cwd) || tab.claudeSessionCwd || project?.cwd || home
     const sid = (cs && cs.claudeSessionId) || tab.claudeSessionId
     const copied = await copyTranscriptToTeam(sid, cwd, fromDir, targetConfigDir)
-    const md = teamModelDefaults(targetConfigDir, { home, personalTeams: loadPersonalConfig({ home })?.claude?.teams || [] })
-    store.updateTabMetadata(projectId, tabId, { claudeConfigDir: targetConfigDir })
-    if (cs) {
-      cs.claudeConfigDir = targetConfigDir
-      cs.claudeModelOverride = md.model
-      cs.claudeEffortOverride = md.effort
-      cs.explicitSessionId = true
-      cs._failedOver = false
-      cs._originalConfigDir = null
-    }
-    console.log(`[team-switch] ${projectId}:${tabId} ${fromDir} → ${targetConfigDir} (${md.model}) copied=${copied}`)
-    return { ok: true, team: targetConfigDir, model: md.model, copied }
+    const session = cs || { claudeModelOverride: tab.modelOverride, claudeEffortOverride: tab.effortOverride }
+    const model = moveSessionToTeam(session, targetConfigDir)
+    session._failedOver = false
+    session._originalConfigDir = null
+    // Stored on the tab too: the page shows it, and it survives a restart.
+    store.updateTabMetadata(projectId, tabId, { claudeConfigDir: targetConfigDir, modelOverride: model, effortOverride: session.claudeEffortOverride || null })
+    console.log(`[team-switch] ${projectId}:${tabId} ${fromDir} → ${targetConfigDir} (${model}) copied=${copied}`)
+    return { ok: true, team: targetConfigDir, model, copied }
   }
 
   function primeReplayHistory(projectId, tabId, events) {

@@ -3,10 +3,10 @@
  *
  * When a claude session with `allowTeamFailover` hits a 429 / usage-limit, the
  * driver switches CLAUDE_CONFIG_DIR to the other team, COPIES the transcript
- * into that team's projects dir, upgrades the model to that team's default
- * (Team1 ~/.claude → fable/high, others → opus/high), and resumes the same
- * session on the other org's quota. When the original team recovers (OAuth 5h +
- * weekly windows have headroom) the next turn switches back.
+ * into that team's projects dir, and resumes the same session on the other org's
+ * quota. Only the account changes: the tab keeps its model and effort (see
+ * moveSessionToTeam). When the original team recovers (OAuth 5h + weekly windows
+ * have headroom) the next turn switches back.
  *
  * Session-id / transcript are LOCAL files, not server-bound — verified 2026-07-13
  * (copy jsonl to team2 dir + CLAUDE_CONFIG_DIR=team2 --resume → continues on
@@ -49,19 +49,27 @@ export async function pickFallbackTeam(currentConfigDir, { home = homedir(), sto
   return other ? other.path : null
 }
 
-// Per-team default model/effort. personal.json can override per team
-// (claude.teams[].model / .effort). Default: primary ~/.claude → fable-5/high,
-// any other team → opus-4-8/high (so failover from fable upgrades to opus).
-export function teamModelDefaults(configDir, { home = homedir(), personalTeams = [] } = {}) {
-  const t = (personalTeams || []).find((x) => (x.configDir || x.path) === configDir)
-  if (t && t.model) return { model: t.model, effort: t.effort || 'high' }
-  const isPrimary = configDir === join(home, '.claude')
-  return { model: isPrimary ? 'claude-fable-5' : 'claude-opus-4-8', effort: 'high' }
+// What a tab that never picked a model runs on once it is moved to another team.
+export const SWITCH_DEFAULT = { model: 'claude-opus-5-6', effort: 'high' }
+
+// Put a session on another team. The ONE place every kind of switch goes through
+// (manual, automatic failover, fail-back). Only the account changes: a model the
+// tab picked stays, together with its effort (none picked → still the global
+// setting). A tab without a model gets SWITCH_DEFAULT, whatever the team.
+export function moveSessionToTeam(cs, configDir) {
+  if (!cs.claudeModelOverride) {
+    cs.claudeModelOverride = SWITCH_DEFAULT.model
+    cs.claudeEffortOverride = cs.claudeEffortOverride || SWITCH_DEFAULT.effort
+  }
+  cs.claudeConfigDir = configDir
+  cs.explicitSessionId = true // resume the copied transcript there
+  return cs.claudeModelOverride
 }
 
 // Copy a session transcript into a target team's projects dir (same slug) so
 // `claude --resume <sid>` finds it under CLAUDE_CONFIG_DIR=targetDir.
-// Resolves true on success. Never rejects. Async: both team dirs sit under the
+// A copy that was written to more recently than the source is kept (the session
+// already went on there). Resolves true on success. Never rejects. Async: both team dirs sit under the
 // shared home and the transcript can be tens of MB.
 export async function copyTranscriptToTeam(sid, cwd, fromConfigDir, toConfigDir) {
   try {
@@ -70,8 +78,11 @@ export async function copyTranscriptToTeam(sid, cwd, fromConfigDir, toConfigDir)
     const src = join(fromConfigDir, 'projects', slug, `${sid}.jsonl`)
     if (!(await pathExists(src))) return false
     const dstDir = join(toConfigDir, 'projects', slug)
+    const dst = join(dstDir, `${sid}.jsonl`)
+    const [from, to] = await Promise.all([timedFs.stat(src), timedFs.stat(dst).catch(() => null)])
+    if (to && to.mtimeMs > from.mtimeMs && to.size >= from.size) return true   // shorter = a copy that was cut off or missed the tail
     await timedFs.mkdir(dstDir, { recursive: true })
-    await timedFs.copyFile(src, join(dstDir, `${sid}.jsonl`))
+    await timedFs.copyFile(src, dst)
     return true
   } catch { return false }
 }

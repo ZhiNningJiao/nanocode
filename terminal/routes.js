@@ -679,7 +679,7 @@ export function createTerminalRoutes(store, opts = {}) {
   /**
    * PATCH /api/projects/:id/tabs/:tabId/switch-team
    * Manually move the current conversation to another team NOW (copy transcript
-   * + switch CLAUDE_CONFIG_DIR + upgrade model to the target team's default).
+   * + switch CLAUDE_CONFIG_DIR; the tab keeps its model).
    * Body: { targetConfigDir: string }. Next turn resumes on the target org.
    */
   router.patch('/api/projects/:id/tabs/:tabId/switch-team', async (req, res) => {
