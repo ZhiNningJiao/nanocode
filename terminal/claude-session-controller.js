@@ -10,7 +10,8 @@ import { createClaudeTmuxDriver } from './claude-tmux-driver.js'
 import { createCodexSdkDriver } from './codex-sdk-driver.js'
 import { loadCodexScrollback } from './codex-history.js'
 import { resolveCodexProfile } from './codex-profile.js'
-import { TEAM_PREFIX, TeamError, isTeamProfile } from './codex-teams.js'
+import { TEAM_PREFIX, TeamError, isSeatProfile, isTeamProfile } from './codex-teams.js'
+import { createCodexQueueFiles } from './codex-queue.js'
 import { carryThread } from './codex-thread-carry.js'
 import { processGone } from './process-tree.js'
 import { createOpencodeBlockDriver } from './opencode-block-driver.js'
@@ -718,12 +719,14 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     rerunTurn: (...args) => dispatchClaudeTurn(...args),
   })
   let dispatchCodexTurn = null
+  const codexQueues = createCodexQueueFiles({ dir: store.dataDir ? join(store.dataDir, 'codex-queue', String(port ?? 'default')) : null })
   const codexSdkDriver = createCodexSdkDriver({
     store,
     codexBroadcast,
     codexBroadcastEvent,
     codexBroadcastStreamText,
     rerunTurn: (...args) => dispatchCodexTurn(...args),
+    saveQueue: (cs) => { if (isSeatProfile(cs.codexProfile)) codexQueues.save(cs.sessionKey, cs.queue) },
     home,
     onBundledCodexFallback: (cs) => {
       // Surface once per session: the SDK is about to use its bundled 0.137
@@ -1157,6 +1160,18 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         continue
       }
       ensureClaudeSession({ projectId, tabId, project }).catch((err) => console.error(`[claude:outbox] ${key}: cannot reopen: ${err?.message || err}`))
+    }
+  }
+
+  // The same for codex seats.
+  function recoverCodexQueues() {
+    for (const key of codexQueues.keys()) {
+      const cs = _openProfiledCodexSession(key)
+      if (!cs) { console.error(`[codex:queue] ${key}: tab no longer exists, its messages stay on disk`); continue }
+      const text = cs.queue.splice(0).join('\n\n')
+      codexQueues.save(key, [])
+      console.log(`[codex:queue] ${key}: sending what waited before the restart`)
+      dispatchCodexTurn(cs, text, key, cs.cwd)
     }
   }
 
@@ -2023,7 +2038,7 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
         turnCount: 0,
         cwd: project.cwd,
         currentProc: null,
-        queue: [],
+        queue: codexQueues.load(sessionKey),
         inputBuffer: '',
       }
       // Hydrate history from the codex CLI rollout jsonl so an attaching client
@@ -2045,6 +2060,16 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       codexSessions.set(sessionKey, cs)
     }
     return cs
+  }
+
+  // The codex counterpart of ensureClaudeSession: after a restart the tab is in
+  // GET /api/sessions again without a browser. Idempotent; runs no turn.
+  function ensureCodexSession({ projectId, tabId, project }) {
+    if (!store.getTab(projectId, tabId).codexProfile && getCodexDriver() !== 'sdk') return { ok: false, error: 'this codex tab runs as a raw terminal' }
+    const sessionKey = codexSessionKeyFor(projectId, tabId)
+    const created = !codexSessions.has(sessionKey)
+    const cs = _getOrCreateCodexSession(projectId, tabId, project)
+    return { ok: true, created, sessionKey, codexThreadId: cs.codexThreadId }
   }
 
   function attachCodexSession(ws, { projectId, tabId, project }) {
@@ -2300,6 +2325,10 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
       }
       const codexSessionKey = codexSessionKeyFor(req.params.id, req.params.tabId)
       const codexSession = codexSessions.get(codexSessionKey)
+      if (req.query.force === '1' || req.body?.force === true) {
+        if (codexSession) return res.json(codexSdkDriver.forceRelease(codexSession, codexSessionKey))
+        if (store.getTab?.(req.params.id, req.params.tabId)?.type === 'codex') return res.json({ ok: true, was_busy: false })
+      }
       if (!codexSession) return res.status(404).json({ error: 'no claude, opencode, or codex session' })
       if (!codexSession.busy || !codexSession.currentProc) return res.json({ ok: false, reason: 'not busy' })
       try {
@@ -2621,7 +2650,10 @@ export function createClaudeSessionController({ store, home, recentAgents, testQ
     resetCodexThread,
     switchCodexTeam,
     ensureClaudeSession,
+    ensureCodexSession,
+    codexHealth: codexSdkDriver.health,
     recoverOutbox,
+    recoverCodexQueues,
     turnHealth,
   }
 }

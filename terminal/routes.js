@@ -271,6 +271,8 @@ export function createTerminalRoutes(store, opts = {}) {
         codexHome: sessionController.codexHomeFor(cs),
         codexProfile: cs.codexProfile || null,
         busy: !!cs.busy,
+        // pid, procAlive, turnStartedAt, lastOutputAgeSec, queued, lastError
+        ...sessionController.codexHealth(cs),
         cwd: cs.cwd || null,
         tabLabel: store.getTab?.(parts[0], parts[2])?.label || '',
       })
@@ -357,7 +359,8 @@ export function createTerminalRoutes(store, opts = {}) {
   // half of "open this tab", used by the restart guard / new-secretary script so
   // the tab shows up in GET /api/sessions and can take an inject. Idempotent:
   // a live session is reported (created:false), never recreated. No turn is run.
-  router.post('/api/projects/:id/tabs/:tabId/claude-session', async (req, res) => {
+  // …/codex-session is the same for a codex tab.
+  const openSession = (type) => async (req, res) => {
     if (!isLocalOrigin(req)) {
       return res.status(403).json({ error: 'forbidden: localhost only' })
     }
@@ -366,15 +369,17 @@ export function createTerminalRoutes(store, opts = {}) {
       if (!project) return res.status(404).json({ ok: false, error: 'project not found' })
       const tab = store.getTab ? store.getTab(req.params.id, req.params.tabId) : null
       if (!tab) return res.status(404).json({ ok: false, error: 'tab not found' })
-      if (tab.type !== 'claude') return res.status(400).json({ ok: false, error: `tab type is ${tab.type || 'bash'}, not claude` })
-      const result = await sessionController.ensureClaudeSession({ projectId: req.params.id, tabId: req.params.tabId, project })
+      if (tab.type !== type) return res.status(400).json({ ok: false, error: `tab type is ${tab.type || 'bash'}, not ${type}` })
+      const result = await sessionController[type === 'codex' ? 'ensureCodexSession' : 'ensureClaudeSession']({ projectId: req.params.id, tabId: req.params.tabId, project })
       if (!result.ok) return res.status(409).json(result)
       res.json(result)
     } catch (err) {
-      console.error(`[claude-session] ${req.params.id}/${req.params.tabId}: ensureClaudeSession failed: ${err?.message || err}`)
+      console.error(`[${type}-session] ${req.params.id}/${req.params.tabId}: failed: ${err?.message || err}`)
       res.status(500).json({ ok: false, error: 'internal error' })
     }
-  })
+  }
+  router.post('/api/projects/:id/tabs/:tabId/claude-session', openSession('claude'))
+  router.post('/api/projects/:id/tabs/:tabId/codex-session', openSession('codex'))
 
   // --- Tab registry (per-project, persisted in store) ---
   //

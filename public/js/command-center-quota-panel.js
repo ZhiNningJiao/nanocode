@@ -7,10 +7,12 @@
  *   - the tab: one card per pool — 5h / 7d used %, reset time, logged in or
  *     not, source + read time. A reading older than the stale limit is marked
  *     "旧"; a window past its reset time shows "已重置，读数作废" instead of a %.
+ *     Below them the seats on other engines (GET /api/codex/seats; none = nothing).
  */
 import { t } from './i18n.js'
 import { quotaSeverity } from './quota-levels.js'
 import { ensureCss, esc, fmtTime, fmtAgo, downBlock, headerChip, removeHeaderChip, openPluginTab } from './command-center-format.js'
+import { balanceText } from './codex-team-format.js'
 import { mountSignInControls, unmountSignInControls } from './pool-login-panel.js'
 
 const POLL_MS = 60_000
@@ -22,6 +24,8 @@ let chipOn = false
 let timer = null
 let inFlight = false
 let last = null
+let seats = [] // the codex seats of the secretary, and who of all is on duty
+let duty = null
 let lastError = null
 let lastAt = 0 // ms of the last successful fetch
 const FRESH_MS = 10_000 // a view / chip mounting within this reuses the last fetch
@@ -40,6 +44,10 @@ async function poll() {
   } finally {
     inFlight = false
   }
+  // Neither is needed for the pools: a host without seats or without a duty file shows the page as before.
+  const get = (url) => fetch(url).then((r) => (r.ok ? r.json() : null), () => null)
+  seats = (await get('/api/codex/seats'))?.seats ?? []
+  if (seats.length) duty = (await get('/api/duty'))?.duty?.team ?? null
   renderChip()
   for (const el of views) renderView(el)
 }
@@ -152,7 +160,7 @@ function renderView(pane) {
   if (!last.pools.length) { body.innerHTML = `<div class="rp-empty">${esc(t('plugin.ccq.empty'))}</div>`; return }
   body.innerHTML = `
     <div class="cc-sub ccq-legend">${esc(t('plugin.ccq.legend', Math.round((last.staleSec || 900) / 60)))}</div>
-    <div class="ccq-grid">${last.pools.map(poolHtml).join('')}</div>`
+    <div class="ccq-grid">${last.pools.map(poolHtml).join('')}${seats.map((s) => seatHtml(s, duty)).join('')}</div>`
   mountSignInControls(body)
 }
 
@@ -178,6 +186,18 @@ function windowHtml(w) {
       <span class="ccq-bar"><span class="ccq-fill ccq-${lv}" style="width:${Math.min(100, w.pct)}%"></span></span>
       <span class="ccq-wval ccq-t-${lv}">${w.pct}%</span>
       <span class="ccq-reset">${w.resetAt ? `${esc(t('plugin.ccq.resetAt'))} ${esc(fmtTime(w.resetAt))}` : ''}</span>
+    </div>`
+}
+
+/** One seat on another engine than claude. Exported for the pure-render test. */
+export function seatHtml(s, onDuty) {
+  const used = Math.max(s.limits?.primaryUsedPercent ?? -1, s.limits?.secondaryUsedPercent ?? -1)
+  const lv = s.limits?.limitReached ? 'hot' : level(used < 0 || s.limits?.balance != null ? null : used)
+  return `
+    <div class="ccq-card">
+      <div class="ccq-head"><span class="ccq-pool">${esc(s.seat)}</span>${s.seat === onDuty ? `<span class="cc-chip">${esc(t('plugin.ccc.title'))}</span>` : ''}</div>
+      <div class="ccq-win" style="grid-template-columns:auto 1fr auto;white-space:nowrap"><span class="ccq-wname">${esc(s.workspace || s.name || s.engine)}</span>${lv !== 'none' && used >= 0 ? `<span class="ccq-bar"><span class="ccq-fill ccq-${lv}" style="width:${Math.min(100, used)}%"></span></span>` : ''}<span class="ccq-wval ccq-t-${lv}">${esc(balanceText(s.limits))}</span></div>
+      ${s.check && !s.check.ok ? `<div class="cc-sub cc-err">${esc(s.check.say)}</div>` : ''}
     </div>`
 }
 

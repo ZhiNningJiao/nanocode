@@ -1117,7 +1117,7 @@ server.listen(PORT, HOST, () => {
   console.log(`Nanocode running on http://${HOST}:${PORT}`)
   // Messages a previous run accepted but never got into a turn.
   sessionController.recoverOutbox()
-
+  sessionController.recoverCodexQueues()
 })
 
 if (REMOTE_PORT) {
