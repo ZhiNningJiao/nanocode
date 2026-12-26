@@ -20,7 +20,7 @@ export async function lab(tree, name, { token = false, env = {} } = {}) {
   L.start = async ({ ensure = true } = {}) => {
     const log = openSync(join(root, 'server.log'), 'a')
     L.proc = spawn(process.execPath, [...OWNED_NODE_ARGS, '-r', join(HERE, 'preload.cjs'), join(tree, 'server/index.js')], { cwd: join(root, 'run'), stdio: ['ignore', log, log],
-      env: { ...ownerEnvRemoving(root), TMPDIR: tmpdir(), HOME: home, PATH: '/usr/bin:/bin', HOST: '127.0.0.1', PORT: String(L.port), LANG: 'C.UTF-8', CLAUDE_OAUTH_TOKEN_DIR: join(home, 'tok'), NANOCODE_CLAUDE_CODE_EXECUTABLE: join(HERE, 'fake_claude.py'), ...env } })
+      env: { ...ownerEnvRemoving(root), TMPDIR: tmpdir(), HOME: home, PATH: dirname(process.execPath) + ':/usr/bin:/bin', HOST: '127.0.0.1', PORT: String(L.port), LANG: 'C.UTF-8', CLAUDE_OAUTH_TOKEN_DIR: join(home, 'tok'), NANOCODE_CLAUDE_CODE_EXECUTABLE: join(HERE, 'fake_claude.py'), ...env } })
     const up = await L.until(() => L.log().includes(`running on http://127.0.0.1:${L.port}`) ? 'up' : L.log().includes(`EADDRINUSE: address already in use 127.0.0.1:${L.port}`) ? 'taken' : null, 15_000)
     if (up === 'taken') { await L.kill(); L.port = await freePort(); return L.start({ ensure }) } // another test got the port between the probe and listen
     if (!up) throw new Error('server did not start:\n' + L.log().slice(-2000))
